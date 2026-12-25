@@ -17,7 +17,7 @@ from pathlib import Path
 
 from calc import now_ist
 
-AGENT = "indian-market-skills/1.0 (personal research)"
+AGENT = "indian-market-skills/1 (personal research)"
 HOST = "https://nsearchives.nseindia.com"
 URLS = {
     "shares": HOST + "/products/content/sec_bhavdata_full_{:%d%m%Y}.csv",

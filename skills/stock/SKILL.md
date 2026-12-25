@@ -11,7 +11,7 @@ Share: $ARGUMENTS
 
 1. `vj-market find "name"` if you do not have the exact NSE symbol. Ask if two companies fit.
 2. `vj-market stock SYMBOL --sessions 260`. Use `--date YYYY-MM-DD` for a past date and `--bars 20` to see recent sessions.
-3. Run together: `vj-market filings --symbol SYMBOL`, `vj-market news --hours 72 --about "Company,SYMBOL"`, and a web search for the newest news on the company. For "why did it move", the search is the main step.
+3. **Always** run these too, together, before answering: `vj-market filings --symbol SYMBOL`, `vj-market news --hours 72 --about "Company,SYMBOL"`, and a web search for the newest news on the company. For "why did it move", the search is the main step.
 4. For its strength against the market, compare with `vj-market sectors` and name its sector.
 
 Answer with: what the share is doing in one or two sentences; a short table of price, change, returns, distance from the 52-week high and low (use `exchange_flags.year`, which NSE adjusts for splits); trend and momentum in words with the numbers; the levels below and above the price and where each comes from; volume and delivery against its own 20-day average; exchange flags; news with dates. Finish with what would confirm or break the picture, as price levels.
@@ -23,7 +23,10 @@ Answer with: what the share is doing in one or two sentences; a short table of p
 - For business quality, results or valuation, use `/vj:company`.
 
 ## Rules for every answer
-- **Say how fresh it is first.** Open with the date of the prices and that they are closing prices, from `data_line`. Only call a price live if `freshness` is `LIVE`.
+- **Run each `vj-market` command by itself**, as written. Do not join commands, pipe them or add `head`: that makes Claude stop and ask the user for permission. Send several separate calls at once instead.
+- **Dates:** today is `asked_at_ist` and the coming days are `next_weekdays`. Copy them; do not work out weekdays yourself. The Indian financial year is named after the year it ends, so October to December 2026 is Q3 FY27.
+- **Do not do sums the tool has done.** Ranges, widths, totals and directions are in the output, often under `in_words`. Copy them exactly.
+- **Say how fresh it is first.** Open with the date in `data_line` and that these are closing prices. Only call a price live if `freshness` is `LIVE`.
 - **Numbers come from the tool or a page you found in this conversation**, never from memory. Name the site and its date for anything from the web. If two sources differ, say so.
 - `status: partial` means history is still downloading. Run the same command again, up to four times, then answer with what there is and say what is missing.
 - `status: error`: give the message, then try a web search if that can answer it. Never fill a gap with a guess.

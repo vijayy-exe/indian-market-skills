@@ -10,9 +10,10 @@ allowed-tools: Bash(vj-market *), WebSearch
 Company: $ARGUMENTS
 
 1. `vj-market find "name"`, then together: `vj-market stock SYMBOL`, `vj-market filings --symbol SYMBOL`, `vj-market news --hours 168 --about "Company"`.
-2. The tool has no company accounts. **Search the web** for the latest quarterly results, and open or cite the best source: the company's own results or investor page, the exchange filing, then a known financial site.
-3. Collect, each with its quarter and source: revenue, profit and margin against a year ago; debt; return on equity; PE and PB with the date; dividend; promoter holding and pledge; what management said about the next quarters; the next results date.
-4. For a comparison, use the same quarter and the same kind of figure for each company. Two or three closest competitors are enough.
+2. **Work out the newest quarter first.** A company that reports in October 2026 is reporting Q2 FY27, July to September 2026. Results come out two to six weeks after the quarter ends.
+3. The tool has no company accounts. **Search the web** for that quarter's results, and open or cite the best source: the company's own results or investor page, the exchange filing, then a known financial site.
+4. Collect, each with its quarter and source: revenue, profit and margin against a year ago; debt; return on equity; PE and PB with the date; dividend; promoter holding and pledge; what management said about the next quarters; the next results date.
+5. For a comparison, use the same quarter and the same kind of figure for each company. Two or three closest competitors are enough.
 
 Answer with: what the company does and how it is doing in two sentences; a table of the figures with a column for the quarter; what has improved and what has weakened; how the valuation compares with its own past and with peers; the main risks; the next date to watch.
 
@@ -22,7 +23,10 @@ Answer with: what the company does and how it is doing in two sentences; a table
 - Low PE is not the same as cheap. Say what the market may be pricing in.
 
 ## Rules for every answer
-- **Say how fresh it is first.** Open with the date of the prices and that they are closing prices, from `data_line`. Only call a price live if `freshness` is `LIVE`.
+- **Run each `vj-market` command by itself**, as written. Do not join commands, pipe them or add `head`: that makes Claude stop and ask the user for permission. Send several separate calls at once instead.
+- **Dates:** today is `asked_at_ist` and the coming days are `next_weekdays`. Copy them; do not work out weekdays yourself. The Indian financial year is named after the year it ends, so October to December 2026 is Q3 FY27.
+- **Do not do sums the tool has done.** Ranges, widths, totals and directions are in the output, often under `in_words`. Copy them exactly.
+- **Say how fresh it is first.** Open with the date in `data_line` and that these are closing prices. Only call a price live if `freshness` is `LIVE`.
 - **Numbers come from the tool or a page you found in this conversation**, never from memory. Name the site and its date for anything from the web. If two sources differ, say so.
 - `status: partial` means history is still downloading. Run the same command again, up to four times, then answer with what there is and say what is missing.
 - `status: error`: give the message, then try a web search if that can answer it. Never fill a gap with a guess.

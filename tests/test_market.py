@@ -55,6 +55,7 @@ class Exchange:
 
     def __init__(self):
         self.asked = []
+        self.rbi = False
 
     def __call__(self, url):
         self.asked.append(url)
@@ -82,6 +83,7 @@ class Exchange:
             if not trading(d):
                 raise NotFound(url)
             out = ["TradDt,TckrSymb,XpryDt,StrkPric,OptnTp,ClsPric,PrvsClsgPric,SttlmPric,UndrlygPric,OpnIntrst,ChngInOpnIntrst,TtlTradgVol,NewBrdLotQty"]
+            out += [f"{d},RELIANCE,2026-12-29,{k},{cp},{c},1,0,1000,500,0,50,500" for k, cp, c in ((950, "PE", 10), (1050, "CE", 12))]
             for x in (NOW.date(), date(2026, 12, 29), date(2027, 1, 5)):
                 t = calc.years_left(d, x)
                 out.append(f"{d},NIFTY,{x},-1,XX,25050,25000,25050,25000,6500,650,100,65")
@@ -114,6 +116,8 @@ class Exchange:
             return b"<rss><channel></channel></rss>"
         if "economictimes" in url:
             return b"<rss><channel><item><title>Reliance &amp;amp; rivals</title><link>https://e/1</link><description>&lt;b&gt;Up&lt;/b&gt;</description><pubDate>Thu, 24 Dec 2026 12:00:00 GMT</pubDate></item><item><title>Old</title><link>https://e/2</link><pubDate>Thu, 03 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>"
+        if url == "https://www.rbi.org.in/" and self.rbi:
+            return b"<p>Policy Repo Rate</p> : 6.00% INR / 1 USD : 92.8311 (As at 1.00pm of December 24, 2026) 6.94% GS 2036 : 7.2472% # 91 day T-bills : 6.1077%* # as on December 23, 2026"
         raise Unavailable(f"{url} is down")
 
 
@@ -275,7 +279,7 @@ class Answers(Case):
     def test_a_split_is_adjusted_and_reported(self):
         out = self.run_tool("stock", "SPLIT", "--sessions", 60)
         self.assertLess(out["data"]["high_low_in_period"]["high"], 430)
-        self.assertIn("1-to-5", " ".join(out["warnings"]))
+        self.assertIn("1 share into 5", " ".join(out["warnings"]))
         self.assertAlmostEqual(self.run_tool("stock", "SPLIT", "--sessions", 60)["data"]["delivery"]["average_20d_pct"], 50)
 
     def test_unknown_share(self):
@@ -298,19 +302,38 @@ class Answers(Case):
         d = out["data"]
         self.assertEqual(d["expiry"], "2026-12-29")  # not the contract that expired at today's close
         self.assertAlmostEqual(d["volatility"]["at_the_money_iv_pct"], 12, places=1)
+        self.assertEqual((d["expiry_kind"], self.run_tool("options", "nifty", "--expiry", "2026-12-24")["status"]), ("monthly", "error"))
+        self.assertEqual(d["expiry_weekday"], "Tuesday")
         self.assertAlmostEqual(d["volatility"]["forward"], 25050, delta=0.5)
         self.assertEqual(d["volatility"]["contracts_by_status"]["NOT_TRADED"], 2)
         self.assertNotIn("volatility", self.run_tool("options", "nifty")["data"])
 
+    def test_the_rbi_rate_is_used_when_none_is_given(self):
+        self.exchange.rbi = True
+        v = self.run_tool("options", "nifty")["data"]["volatility"]
+        self.assertEqual((v["interest_rate_pct"], v["interest_rate_from"]), (6.1077, "RBI, 91-day Treasury bill, as on December 23, 2026"))
+        self.assertEqual(self.run_tool("options", "nifty", "--rate", 5)["data"]["volatility"]["interest_rate_from"], "given")
+        d = self.run_tool("rates")["data"]
+        self.assertEqual((d["repo_rate_pct"], d["rupees_per_us_dollar"], d["government_bonds"][0]["yield_pct"]), (6, 92.83, 7.2472))
+        self.assertIsNone(self.run_tool("futures", "nifty", "--date", "2026-10-01")["data"]["interest_rate_pct"])
+
     def test_futures(self):
         d = self.run_tool("futures", "NIFTY", "--rate", 6)["data"]["contracts"]
         self.assertEqual((d[1]["basis"], d[1]["price_and_oi"]), (50, "long build-up"))
+
+    def test_rolling_to_the_next_month_is_not_build_up(self):
+        s = self.store()
+        s.load("fo", 1)
+        s.db.execute("update fo set doi = -5000 where cp = '' and x = '2026-12-29'")
+        d = self.run_tool("futures", "NIFTY", "--rate", 6, store=s)["data"]
+        self.assertEqual((d["contracts"][2]["price_and_oi"], d["all_expiries_together"]["price_and_oi"]), ("long build-up", "short covering"))
 
     def test_iron_condor(self):
         legs = ["sell 1 25250 CE @ 100", "buy 1 25500 CE @ 40", "sell 1 24750 PE @ 90", "buy 1 24500 PE @ 30"]
         d = self.run_tool("payoff", "NIFTY", *[x for leg in legs for x in ("--leg", leg)], "--rate", 6)["data"]
         self.assertEqual((d["most_you_can_make"], d["most_you_can_lose"]), (120 * 65, 130 * 65))
         self.assertEqual(d["break_even_at"], [24630, 25370])
+        self.assertEqual(d["profitable_range"]["width_points"], 740)
 
     def test_a_naked_call_has_no_limit(self):
         out = self.run_tool("payoff", "NIFTY", "--leg", "sell 1 25500 CE @ 50")
@@ -318,6 +341,16 @@ class Answers(Case):
         self.assertIn("no limit", out["warnings"][0])
         hedge = self.run_tool("payoff", "NIFTY", "--leg", "buy 1 FUT @ 25050", "--leg", "sell 1 25500 CE @ 50")["data"]
         self.assertEqual((hedge["most_you_can_make"], hedge["break_even_at"]), (500 * 65, [25000]))
+
+    def test_shares_already_held_can_be_hedged(self):
+        legs = ["--leg", "hold 500 shares @ 990", "--leg", "buy 1 950 PE", "--leg", "sell 1 1050 CE"]
+        d = self.run_tool("payoff", "RELIANCE", *legs)["data"]
+        self.assertEqual((d["most_you_can_lose"], d["most_you_can_make"]), ((990 - 950 - 2) * 500, (1050 - 990 + 2) * 500))
+        self.assertEqual(self.run_tool("payoff", "NIFTY", "--leg", "hold 5 shares")["status"], "error")
+
+    def test_the_years_range_includes_the_latest_session(self):
+        flags = market.flags_for(self.store(), "RELIANCE", "2026-12-24", {"h": 1700, "l": 1160})
+        self.assertEqual((flags["year"]["high"], flags["year"]["high_on"], flags["year"]["low"]), (1700, "24-DEC-2026", 1152.2))
 
     def test_size_never_risks_more_than_asked(self):
         for capital, entry, stop, segment in ((200000, 1230, 1200, "EQ_DELIVERY"), (50000, 100, 99, "EQ_INTRADAY"), (900000, 100, 102, "EQ_INTRADAY"), (900000, 25000, 24900, "FUT")):
@@ -348,6 +381,9 @@ class Answers(Case):
     def test_flows(self):
         d = self.run_tool("flows")["data"]
         self.assertEqual((d["positions"][0]["who"], d["positions"][0]["index_futures_long_share_pct"]), ("FII", 25))
+        self.assertEqual(market.position(-100, -5)["in_words"], "net short, more than the session before")
+        self.assertEqual(market.position(-100, 5)["in_words"], "net short, less than the session before")
+        self.assertEqual(market.position(100, 5)["in_words"], "net long, more than the session before")
         self.assertEqual(d["bulk_deals"]["largest"][0]["value_crore"], 30)
         self.assertEqual(d["fo_ban"]["symbols"], ["SAIL", "TCS"])
 
@@ -364,6 +400,7 @@ class Answers(Case):
     def test_brief(self):
         d = self.run_tool("brief")
         self.assertEqual(d["as_of"], "2026-12-24")
+        self.assertEqual(d["next_weekdays"], ["Fri 2026-12-25", "Mon 2026-12-28", "Tue 2026-12-29"])
         self.assertEqual(d["data"]["breadth_nifty500"]["counted"], 4)
 
 

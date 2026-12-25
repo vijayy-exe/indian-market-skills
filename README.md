@@ -21,6 +21,8 @@ Then ask a question in plain words, or call a skill by name:
 /vj:strategy iron condor on Nifty
 ```
 
+The first time a skill runs, Claude asks whether it may use the skill and the `vj-market` command. Choose the option to always allow it. It only downloads public files and does sums.
+
 ## The skills
 
 | Skill | Ask it |
@@ -50,12 +52,13 @@ Then ask a question in plain words, or call a skill by name:
 |---|---|
 | Prices, options, futures, delivery, positions, deals | After each session, in the evening |
 | Exchange filings, SEBI, RBI, headlines | Within minutes of publication |
+| Repo rate, Treasury bill and bond yields, the rupee | Daily, from the RBI |
 | Results, valuation, FII and DII cash figures, IPOs, holidays | Claude searches the web and cites the page |
 | Live prices and option chains | Only if you connect an Upstox account, which is optional: `/vj:setup live` |
 
 Every answer says the date of its prices. Without a broker, prices are closing prices and are described that way.
 
-The first question about a share takes two to three minutes while history downloads, because the tool asks NSE for one file a second. After that, answers take seconds. A year of history is about 100 MB, in `~/.cache/indian-markets`.
+The first question about a share takes about five minutes while a year of history downloads, because the tool asks NSE for one file a second. After that, answers take seconds. A year of history is about 100 MB, in `~/.cache/indian-markets`.
 
 ## What it will not do
 

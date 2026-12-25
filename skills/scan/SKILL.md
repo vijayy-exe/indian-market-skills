@@ -13,6 +13,8 @@ Request: $ARGUMENTS
 2. For the day's biggest gainers and losers, `vj-market brief` has them for the Nifty 500.
 3. If the user asks what to do with the result, look closer at the two or three with the most in their favour: `vj-market stock SYMBOL` and `vj-market news --about "Company"`.
 
+If nothing matches, run it once more for every setup and report what did match, so the user gets something to look at.
+
 Answer with: how many matched out of how many checked; a table of share, pattern, close, the evidence, and usual traded value; then anything the matches have in common, such as one sector. Put shares that match more than one pattern first, and say that is why.
 
 - Give the definition of the pattern used. "Breakout" means different things to different people.
@@ -22,7 +24,10 @@ Answer with: how many matched out of how many checked; a table of share, pattern
 - To see whether a pattern has worked, use `/vj:backtest`.
 
 ## Rules for every answer
-- **Say how fresh it is first.** Open with the date of the prices and that they are closing prices, from `data_line`. Only call a price live if `freshness` is `LIVE`.
+- **Run each `vj-market` command by itself**, as written. Do not join commands, pipe them or add `head`: that makes Claude stop and ask the user for permission. Send several separate calls at once instead.
+- **Dates:** today is `asked_at_ist` and the coming days are `next_weekdays`. Copy them; do not work out weekdays yourself. The Indian financial year is named after the year it ends, so October to December 2026 is Q3 FY27.
+- **Do not do sums the tool has done.** Ranges, widths, totals and directions are in the output, often under `in_words`. Copy them exactly.
+- **Say how fresh it is first.** Open with the date in `data_line` and that these are closing prices. Only call a price live if `freshness` is `LIVE`.
 - **Numbers come from the tool or a page you found in this conversation**, never from memory. Name the site and its date for anything from the web. If two sources differ, say so.
 - `status: partial` means history is still downloading. Run the same command again, up to four times, then answer with what there is and say what is missing.
 - `status: error`: give the message, then try a web search if that can answer it. Never fill a gap with a guess.

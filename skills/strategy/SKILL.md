@@ -10,10 +10,10 @@ allowed-tools: Bash(vj-market *), WebSearch
 Request: $ARGUMENTS
 
 1. If the user named a strategy without strikes, run `vj-market options UNDERLYING` first and choose liquid strikes from it. Say which you chose and why, and that they are an example.
-2. `vj-market payoff NIFTY --expiry near --leg "sell 1 25500 CE" --leg "buy 1 25700 CE"`. The number is lots. Add `@ 95` to a leg to use the user's own price, and `buy 1 FUT` for a future. Add `--rate R` with the latest 91-day T-bill yield, found by web search, for Greeks.
+2. `vj-market payoff NIFTY --expiry near --leg "sell 1 25500 CE" --leg "buy 1 25700 CE"`. The number is lots. Add `@ 95` to a leg to use the user's own price, `buy 1 FUT` for a future, and `hold 500 shares @ 1210` for shares the user already owns, so that a hedge or covered call shows the whole position.
 3. To compare strategies, run each and show them side by side.
 
-Answer with: what the position needs the market to do, in one sentence; a table of the legs with prices; most it can make, most it can lose, break-even points and how far they are from the spot; the payoff at five or six prices; charges; and what goes wrong.
+Answer with: what the position needs the market to do, in one sentence; a table of the legs with prices; most it can make, most it can lose, break-even points and how far they are from the spot; the payoff at five or six prices; the `profitable_range`; charges; and what goes wrong.
 
 - **If the loss has no limit, say it first and in bold**, and show the version with a protective leg.
 - Prices are the last close unless given. A real fill will differ, more so on wide strikes.
@@ -22,7 +22,10 @@ Answer with: what the position needs the market to do, in one sentence; a table 
 - Stock options settle in shares. Warn about holding them into expiry.
 
 ## Rules for every answer
-- **Say how fresh it is first.** Open with the date of the prices and that they are closing prices, from `data_line`. Only call a price live if `freshness` is `LIVE`.
+- **Run each `vj-market` command by itself**, as written. Do not join commands, pipe them or add `head`: that makes Claude stop and ask the user for permission. Send several separate calls at once instead.
+- **Dates:** today is `asked_at_ist` and the coming days are `next_weekdays`. Copy them; do not work out weekdays yourself. The Indian financial year is named after the year it ends, so October to December 2026 is Q3 FY27.
+- **Do not do sums the tool has done.** Ranges, widths, totals and directions are in the output, often under `in_words`. Copy them exactly.
+- **Say how fresh it is first.** Open with the date in `data_line` and that these are closing prices. Only call a price live if `freshness` is `LIVE`.
 - **Numbers come from the tool or a page you found in this conversation**, never from memory. Name the site and its date for anything from the web. If two sources differ, say so.
 - `status: partial` means history is still downloading. Run the same command again, up to four times, then answer with what there is and say what is missing.
 - `status: error`: give the message, then try a web search if that can answer it. Never fill a gap with a guess.

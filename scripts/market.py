@@ -87,7 +87,7 @@ def bars_for(store, symbol, end, sessions):
             notes.append(f"{symbol} opened at {ratio:.2f} times its previous close on {now['d']}, which may be a demerger, a bonus or a real move. Only sessions from that date are used.")
             return bars[i:], notes
         factor *= split
-        notes.append(f"{symbol} opened at {ratio:.2f} times its previous close on {now['d']}. This is treated as a 1-to-{round(1 / split)} split or bonus, and earlier prices are adjusted. Confirm it.")
+        notes.append(f"{symbol} opened at {ratio:.2f} times its previous close on {now['d']}. This looks like a split or bonus that turned 1 share into {round(1 / split)}, so earlier prices are divided by {round(1 / split)}. The price alone does not show which it was; confirm it before naming it.")
     if factor != 1 and bars:
         scale(bars[0], factor)
     return bars, notes
@@ -148,7 +148,7 @@ def brief(a, store):
                 warnings.append(str(e))
                 continue
             oi = calc.open_interest(quotes)
-            data["options_near_expiry"].append({"underlying": u, "expiry": expiry, "put_call_ratio": oi["put_call_ratio"], "largest_call_strike": oi["largest_calls"][0]["strike"], "largest_put_strike": oi["largest_puts"][0]["strike"]})
+            data["options_near_expiry"].append({"underlying": u, "expiry": expiry, "expiry_kind": expiry_kind(store, u, day, expiry), "put_call_ratio": oi["put_call_ratio"], "largest_call_strike": oi["largest_calls"][0]["strike"], "largest_put_strike": oi["largest_puts"][0]["strike"]})
     return data, ["NSE index closes", "NSE daily shares file", "NSE daily derivatives file"], day, warnings, [
         "This describes a finished session. It does not say what happens next.",
         "Nifty 500 membership is today's list, not the list on an earlier date.",
@@ -197,7 +197,7 @@ def need_bars(store, symbol, end, sessions):
     return bars, notes, day
 
 
-def flags_for(store, symbol, day):
+def flags_for(store, symbol, day, last=None):
     """What the exchange itself has marked against a share, its price band, and any F&O ban."""
     d = date.fromisoformat(day)
     out = {}
@@ -211,6 +211,10 @@ def flags_for(store, symbol, day):
         "Under BZ/SZ Series": "trade-for-trade for breaking listing rules", "Derivative contracts in the scrip to be moved out of F and O": "leaving futures and options",
     }
     out["year"] = year_range(store, symbol, d)
+    if out["year"] and last:  # NSE's file stops at the session before
+        for side, k, better in (("high", "h", max), ("low", "l", min)):
+            if better(last[k], out["year"][side]) != out["year"][side]:
+                out["year"].update({side: last[k], f"{side}_on": f"{d:%d-%b-%Y}".upper()})
     try:
         for r in rows(store.small(f"{HOST}/content/cm/REG1_IND{d:%d%m%y}.csv", 24 * 30), {"Symbol", "GSM", "ESM"}):
             if r["Symbol"].strip() == symbol:
@@ -260,7 +264,7 @@ def stock(a, store):
         "high_low_in_period": {"from": bars[0]["d"], "sessions": len(bars), "high": max(b["h"] for b in bars), "low": min(b["l"] for b in bars)},
         "median_traded_value_20d_crore": calc.median(values) / 1e7 if values else None,
         "delivery": {"latest_pct": delivered[-1] if delivered else None, "average_20d_pct": calc.fmean(delivered) if delivered else None},
-        "exchange_flags": flags_for(store, symbol, last["d"]) if not a.date else {"note": "Shown for the latest session only."},
+        "exchange_flags": flags_for(store, symbol, last["d"], last) if not a.date else {"note": "Shown for the latest session only."},
         "daily": report(bars),
         "weekly": report(weekly(bars)),
         "patterns_today": [{"setup": n, "definition": calc.SETUPS[n], **r} for n in calc.SETUPS for r in [calc.setup(n, bars)] if isinstance(r, dict)],
@@ -341,6 +345,12 @@ def scan(a, store):
     ]
 
 
+def expiry_kind(store, underlying, day, expiry):
+    """Monthly is the last expiry listed in its month."""
+    last = store.db.execute("select max(x) from fo where s = ? and d = ? and substr(x, 1, 7) = ?", (underlying, day, expiry[:7])).fetchone()[0]
+    return "monthly" if expiry == last else "weekly"
+
+
 def quotes_for(store, underlying, day, which):
     expiries = [r["x"] for r in store.table("select distinct x from fo where s = ? and d = ? and cp <> '' order by x", (underlying, day))]
     # On expiry day the near contract has already settled at the close.
@@ -388,6 +398,8 @@ def backtest(a, store):
     def summary(x):
         return {"count": len(x), "average_pct": calc.fmean(x), "median_pct": calc.median(x), "rose_pct": sum(v > 0 for v in x) / len(x) * 100, "worst_pct": min(x), "best_pct": max(x)} if x else {"count": 0}
 
+    days = store.recent_days("shares", a.sessions, day)
+    index = [store.db.execute("select c from indices where s = ? and d = ?", (BENCHMARK, d)).fetchone() for d in (days[0], days[-1])]
     cost = calc.round_trip("EQ_DELIVERY", 500.0, 500.0, 200, store.now.date())["total"]
     total = sum(map(len, after.values()))
     warnings = []
@@ -395,6 +407,7 @@ def backtest(a, store):
         warnings.append(f"Only {total} matches on {len(dates)} different days. That is too few to conclude anything.")
     return {
         "setup": a.setup, "definition": calc.SETUPS[a.setup], "universe": a.universe, "shares_used": used, "held_sessions": a.hold,
+        "period": {"from": days[0], "to": days[-1], "nifty_50_change_pct": change(index[1][0], index[0][0]) if all(index) else None},
         "after_a_match": {k: summary(v) for k, v in after.items() if v}, "different_days_with_a_match": len(dates), "any_day": summary(usual),
         "delivery_charges_pct_on_1_lakh": float(cost) / 1000,
     }, ["NSE daily shares file"], day, warnings, [
@@ -406,6 +419,7 @@ def backtest(a, store):
     ]
 
 
+HOLD = re.compile(r"^hold\s+(\d+)\s+shares(?:\s*(?:@|at)\s*(\d+(?:\.\d+)?))?$", re.I)
 LEG = re.compile(r"^(buy|sell)\s+(\d+)\s+(?:(\d+(?:\.\d+)?)\s*(ce|pe|call|put)|(fut))(?:\s*(?:@|at)\s*(\d+(?:\.\d+)?))?$", re.I)
 
 
@@ -420,9 +434,16 @@ def payoff(a, store):
     spot, lot, closes = quotes[0]["spot"], quotes[0]["lot"], {(q["k"], q["cp"]): q for q in quotes}
     legs, warnings, charges = [], [], 0.0
     for text in a.leg[:8]:
+        held = HOLD.match(text.strip())
+        if held:
+            if u in broker.INDEX_KEYS:
+                raise Problem(f"{u} is an index, so there are no shares of it to hold")
+            n, at = int(held.group(1)), float(held.group(2) or spot)
+            legs.append({"side": "hold", "shares": n, "contract": "shares", "price": at, "price_from": "given" if held.group(2) else f"close of {day}", "_": (n, 0.0, "", at)})
+            continue
         m = LEG.match(text.strip())
         if not m:
-            raise Problem(f"could not read the leg {text!r}. Write it like 'sell 1 25500 CE', or 'buy 1 25500 PE @ 95' to give a price, or 'buy 1 FUT @ 25300'")
+            raise Problem(f"could not read the leg {text!r}. Write it like 'sell 1 25500 CE', or 'buy 1 25500 PE @ 95' to give a price, or 'buy 1 FUT @ 25300', or 'hold 500 shares @ 1210'")
         side, lots, strike, kind, fut, price = m.groups()
         k, cp = float(strike or 0), "" if fut else "CE" if kind.lower() in ("ce", "call") else "PE"
         if fut:
@@ -454,11 +475,12 @@ def payoff(a, store):
     width = max(abs(x["_"][1] - spot) for x in legs if x["_"][2]) if any(x["_"][2] for x in legs) else spot * 0.05
     step = max(width * 1.5, spot * 0.03) / 5
     data = {
-        "underlying": u, "expiry": expiry, "days_left": (date.fromisoformat(expiry) - date.fromisoformat(day)).days, "spot": spot, "lot_size": lot,
+        "underlying": u, "expiry": expiry, "expiry_weekday": f"{date.fromisoformat(expiry):%A}", "days_left": (date.fromisoformat(expiry) - date.fromisoformat(day)).days, "spot": spot, "lot_size": lot,
         "premium_received" if premium >= 0 else "premium_paid": abs(premium), "most_you_can_make": "no limit" if slope > 0 else max(values), "most_you_can_lose": "no limit" if slope < 0 else -min(values),
-        "break_even_at": sorted(even), "break_even_move_from_spot_pct": [change(x, spot) for x in sorted(even)], "charges_to_open": charges,
+        "break_even_at": sorted(even), "break_even_move_from_spot_pct": [change(x, spot) for x in sorted(even)], "profitable_range": {"from": min(even), "to": max(even), "width_points": max(even) - min(even)} if len(even) == 2 and at_expiry(sum(even) / 2) > 0 else None, "charges_to_open": charges,
         "at_expiry": [{"spot": round(spot + i * step, 1), "change_pct": i * step / spot * 100, "profit": at_expiry(round(spot + i * step, 1))} for i in range(-5, 6)],
     }
+    a.rate, rate_from = interest(a, store)
     if a.rate is not None:
         r = yearly(a.rate)
         forward, t, solved, _ = solve(quotes, spot, day, expiry, r)
@@ -469,6 +491,7 @@ def payoff(a, store):
                 g = calc.greeks(cp == "CE", forward, k, t, r, known[k, cp]) if cp else {"delta": 1.0}
                 total = {name: total[name] + n * g.get(name, 0.0) for name in total}
             data["greeks_for_the_whole_position"] = total
+            data["interest_rate_pct"], data["interest_rate_from"] = a.rate, rate_from
         else:
             warnings.append("Greeks are left out, because at least one leg has no usable volatility.")
     if slope < 0:
@@ -479,6 +502,44 @@ def payoff(a, store):
         "Margin is not worked out. Your broker's margin calculator has it.",
         "Stock options are settled in shares at expiry, so an open position can require full delivery value." if u not in broker.INDEX_KEYS else "Index options settle in cash.",
     ]
+
+
+RBI_PANEL = {
+    "repo_rate_pct": r"Policy Repo Rate : ([\d.]+)%", "crr_pct": r"CRR : ([\d.]+)%", "slr_pct": r"SLR : ([\d.]+)%",
+    "rupees_per_us_dollar": r"INR / 1 USD : ([\d.]+)", "rupees_per_pound": r"INR / 1 GBP : ([\d.]+)", "rupees_per_euro": r"INR / 1 EUR : ([\d.]+)",
+    "treasury_bill_91_day_pct": r"91 day T-bills : ([\d.]+)%",
+}
+
+
+def rbi_panel(store):
+    """The current rates the RBI shows on its front page."""
+    page = html.unescape(store.small("https://www.rbi.org.in/", 6).decode("utf-8", errors="replace"))
+    text = plain(re.sub(r"(?s)<(script|style).*?</\1>", " ", page))
+    out = {k: float(m.group(1)) for k, pattern in RBI_PANEL.items() for m in [re.search(pattern, text)] if m}
+    bonds = [{"bond": f"{c}% {y}", "matures": int(y), "yield_pct": float(v)} for c, y, v in re.findall(r"([\d.]+)% GS (\d{4}) : ([\d.]+)%", text)]
+    dates = re.findall(r"(?:as on|As at [\d.]+[ap]m of) (\w+ \d{1,2}, \d{4})", text)
+    if "treasury_bill_91_day_pct" not in out or not dates:
+        raise Unavailable("the RBI front page no longer shows the rates in the form this tool knows")
+    return {**out, "government_bonds": bonds, "exchange_rates_on": dates[0], "yields_on": dates[-1]}
+
+
+def rates(a, store):
+    """Repo rate, Treasury bill and bond yields, and the rupee."""
+    data = rbi_panel(store)
+    return data, ["RBI front page"], data["yields_on"], [], ["Exchange rates are the reference rates fixed once a day, not live ones."]
+
+
+def interest(a, store):
+    """(percent, where it came from). The caller's own, or the RBI's newest 91-day Treasury bill yield."""
+    if a.rate is not None:
+        return a.rate, "given"
+    if getattr(a, "date", None) and (store.now.date() - a.date).days > 60:
+        return None, "today's rate would be wrong for a date this old"
+    try:
+        panel = rbi_panel(store)
+        return panel["treasury_bill_91_day_pct"], f"RBI, 91-day Treasury bill, as on {panel['yields_on']}"
+    except (Unavailable, NotFound) as e:
+        return None, str(e)
 
 
 def yearly(percent):
@@ -526,14 +587,24 @@ def options(a, store):
     if not day:
         raise Problem("no derivatives file could be downloaded")
     quotes, expiry = quotes_for(store, u, day, a.expiry)
+    kind = expiry_kind(store, u, day, expiry)
     if a.live:
         quotes, day = live_quotes(store, u, expiry, quotes[0]["lot"]), store.now.date().isoformat()
     spot = quotes[0]["spot"]
-    data = {"underlying": u, "expiry": expiry, "days_left": (date.fromisoformat(expiry) - date.fromisoformat(day)).days, "spot": spot, "lot_size": quotes[0]["lot"], "contracts": len(quotes)}
+    data = {"underlying": u, "expiry": expiry, "expiry_weekday": f"{date.fromisoformat(expiry):%A}", "expiry_kind": kind, "days_left": (date.fromisoformat(expiry) - date.fromisoformat(day)).days, "spot": spot, "lot_size": quotes[0]["lot"], "contracts": len(quotes), "open_interest_unit": "shares, not contracts"}
+    pairs = {}
+    for q in quotes:
+        if q["v"] and q["c"]:
+            pairs.setdefault(q["k"], {})[q["cp"]] = q["c"]
+    pairs = {k: x["CE"] + x["PE"] for k, x in pairs.items() if len(x) == 2}
+    if pairs:
+        k = min(pairs, key=lambda x: abs(x - spot))
+        data["move_priced_in"] = {"points": pairs[k], "pct": pairs[k] / spot * 100, "from": spot - pairs[k], "to": spot + pairs[k], "how": f"price of the {k:g} call plus the {k:g} put; a typical size of move to expiry, not a limit"}
     data["open_interest"] = calc.open_interest(quotes)
     warnings, table, greeks = [], {}, {}
+    a.rate, rate_from = interest(a, store)
     if a.rate is None:
-        warnings.append("No interest rate was given, so implied volatility and Greeks are left out. Add --rate with the current 91-day T-bill yield in percent.")
+        warnings.append(f"Implied volatility and Greeks are left out, because there is no interest rate: {rate_from}. Look up the 91-day T-bill yield for the date and add --rate.")
     else:
         r = yearly(a.rate)
         forward, t, legs, atm = solve(quotes, spot, day, expiry, r, store.now if a.live else None)
@@ -544,7 +615,7 @@ def options(a, store):
             for q, iv, status in legs:
                 counts[status] = counts.get(status, 0) + 1
                 greeks[q["k"], q["cp"]] = {"iv_pct": iv and iv * 100, "iv_status": status, **(calc.greeks(q["cp"] == "CE", forward, q["k"], t, r, iv) if iv else {})}
-            data["volatility"] = {"at_the_money_iv_pct": atm and atm * 100, "forward": forward, "rate_pct": a.rate, "contracts_by_status": counts, "by_expiry": []}
+            data["volatility"] = {"at_the_money_iv_pct": atm and atm * 100, "forward": forward, "interest_rate_pct": a.rate, "interest_rate_from": rate_from, "contracts_by_status": counts, "by_expiry": []}
             for (x,) in () if a.live else store.db.execute("select distinct x from fo where s = ? and d = ? and cp <> '' and x > ? order by x limit 5", (u, day, day)).fetchall():
                 other = store.table("select * from fo where s = ? and d = ? and x = ? and cp <> ''", (u, day, x))
                 level = atm if x == expiry else solve(other, spot, day, x, r)[3]
@@ -576,20 +647,25 @@ def futures(a, store):
     if not rows:
         raise Problem(f"{u} has no futures in the NSE file for {day}")
     total, out = sum(r["oi"] for r in rows), []
+    a.rate, rate_from = interest(a, store)
     for r in rows:
         days = (date.fromisoformat(r["x"]) - date.fromisoformat(day)).days
         gap = change(r["settle"], r["spot"])
         fair = r["spot"] * math.exp(yearly(a.rate) * days / 365) if a.rate is not None else None
         out.append({
-            "expiry": r["x"], "days_left": days, "settlement": r["settle"], "spot": r["spot"], "lot_size": r["lot"],
+            "expiry": r["x"], "expiry_weekday": f"{date.fromisoformat(r['x']):%A}", "days_left": days, "settlement": r["settle"], "spot": r["spot"], "lot_size": r["lot"], "one_lot_value": r["lot"] * r["settle"],
             "basis": r["settle"] - r["spot"], "basis_pct": gap, "basis_annualised_pct": gap * 365 / days if days else None,
             "fair_value": fair, "premium_to_fair_value": r["settle"] - fair if fair else None,
             "change_pct": change(r["c"], r["p"]), "volume_lots": r["v"], "open_interest": r["oi"], "oi_change": r["doi"],
             "share_of_open_interest_pct": r["oi"] / total * 100 if total else None,
             "price_and_oi": calc.build_up((r["c"] or 0) - (r["p"] or 0), r["doi"]),
         })
-    warnings = [] if a.rate is not None else ["No interest rate was given, so fair value is left out. Add --rate with the current 91-day T-bill yield in percent."]
-    return {"underlying": u, "contracts": out}, ["NSE daily derivatives file"], day, warnings, [
+    warnings = [] if a.rate is not None else [f"Fair value is left out, because there is no interest rate: {rate_from}. Look up the 91-day T-bill yield for the date and add --rate."]
+    return {"underlying": u, "open_interest_unit": "shares, not contracts", "interest_rate_pct": a.rate, "interest_rate_from": rate_from, "all_expiries_together": {
+        "open_interest": total, "oi_change": sum(r["doi"] for r in rows), "oi_change_pct": change(total, total - sum(r["doi"] for r in rows)),
+        "price_and_oi": calc.build_up((rows[0]["c"] or 0) - (rows[0]["p"] or 0), sum(r["doi"] for r in rows)),
+        "note": "Use this for build-up or unwinding. One month alone mostly shows positions rolling to the next, above all near expiry.",
+    }, "contracts": out}, ["NSE daily derivatives file"], day, warnings, [
         "Fair value ignores dividends, so a stock or index about to pay them trades below it.",
         "Names such as 'long build-up' describe two signs, the price change and the open interest change. They do not show who traded.",
     ]
@@ -803,6 +879,11 @@ def filings(a, store):
     ]
 
 
+def position(net, moved):
+    side = "long" if net > 0 else "short"
+    return {"net_contracts": int(net), "change_from_previous_session": moved if moved is None else int(moved), "in_words": f"net {side}" + ("" if not moved else f", {'more' if (moved > 0) == (net > 0) else 'less'} than the session before")}
+
+
 def flows(a, store):
     """Who holds what in futures and options, large deals, and the F&O ban list."""
     store.load("indices", 2, a.date)
@@ -827,7 +908,7 @@ def flows(a, store):
         if now:
             long, short = now["index_futures"]
             data["positions"].append({"who": who, "index_futures_long_share_pct": long / (long + short) * 100 if long + short else None, **{
-                k: {"net_contracts": x - y, "change_from_previous_session": (x - y) - (before[k][0] - before[k][1]) if before else None} for k, (x, y) in now.items()}})
+                k: position(x - y, (x - y) - (before[k][0] - before[k][1]) if before else None) for k, (x, y) in now.items()}})
     if not a.date:
         for kind in ("bulk", "block"):
             try:
@@ -943,6 +1024,7 @@ def status(a, store):
     for kind in ("shares", "indices", "fo"):
         n, first, last = store.db.execute("select count(*), min(d), max(d) from days where kind = ? and found = 1", (kind,)).fetchone()
         data[kind] = {"sessions": n, "first": first, "last": last}
+    data["fo"]["note"] = "Only the newest few sessions of futures and options are kept. That is by design; there is nothing to fill in."
     return data, ["this computer"], store.now.date().isoformat(), [], []
 
 
@@ -979,7 +1061,7 @@ def parser():
         return names, options
 
     when = flag("--date", type=day, help="YYYY-MM-DD; the latest session if left out")
-    rate = flag("--rate", type=float, help="91-day T-bill yield, percent a year")
+    rate = flag("--rate", type=float, help="interest rate, percent a year; the RBI's newest 91-day T-bill yield if left out")
     segment = flag("--segment", choices=calc.SEGMENTS, default="EQ_DELIVERY")
     broker = flag("--broker", choices=sorted(calc.RATES["brokers"]), default="discount")
     idea = [
@@ -994,13 +1076,14 @@ def parser():
     command(flows, "FII, DII and other positions, large deals, F&O ban list", when, flag("--symbol", help="only this share's deals"), flag("--limit", type=int, default=10))
     command(filings, "newest exchange filings, SEBI and RBI releases", flag("--symbol"), flag("--kind", default="all", help=", ".join([*FILINGS, *REGULATORS])), flag("--limit", type=int, default=10))
     command(backtest, "what followed a setup in the past", flag("setup"), when, flag("--universe", default="nifty50"), flag("--hold", type=int, default=10, help="sessions"), flag("--sessions", type=int, default=250))
-    command(payoff, "profit and loss of an options position at expiry", flag("underlying"), flag("--leg", action="append", required=True, help="'sell 1 25500 CE', 'buy 1 25500 PE @ 95' or 'buy 1 FUT'"), flag("--expiry", default="near"), rate)
+    command(payoff, "profit and loss of an options position at expiry", flag("underlying"), flag("--leg", action="append", required=True, help="'sell 1 25500 CE', 'buy 1 25500 PE @ 95', 'buy 1 FUT' or 'hold 500 shares @ 1210'"), flag("--expiry", default="near"), rate)
     command(options, "option chain, volatility, Greeks and open interest", flag("underlying"), when, flag("--live", action="store_true", help="prices now, if a broker is connected"), flag("--expiry", default="near", help="near, next, month or YYYY-MM-DD"), rate, flag("--width", type=int, default=8, help="strikes each side of the spot"))
     command(futures, "basis, fair value and open interest", flag("underlying"), when, rate)
     command(costs, "every charge on a buy and a sell", segment, flag("--buy", type=float, required=True), flag("--sell", type=float, required=True), flag("--quantity", type=int, required=True), when, flag("--sell-date", type=day), broker)
     command(size, "how many shares or lots fit a stated risk", *idea)
     command(risk, "check an idea for shares against common limits", *idea)
     command(news, "recent market headlines", flag("--about", help="words to look for, separated by commas"), flag("--hours", type=float, default=48), flag("--limit", type=int, default=30))
+    command(rates, "repo rate, T-bill and bond yields, and the rupee, from the RBI")
     command(find, "look up a symbol by company name", flag("text"))
     command(status, "what is stored on this computer")
     command(connect, "save an Upstox token; run this in your own terminal")
@@ -1017,14 +1100,14 @@ def answer(a, store):
     end_of_day = name in END_OF_DAY and not getattr(a, "live", False) or (name == "live" and not broker.token())
     now, minute = store.now, store.now.hour * 60 + store.now.minute
     hours = now.weekday() < 5 and 555 <= minute < 930
-    out = {"status": "ok", "asked_at_ist": now.strftime("%a %Y-%m-%d %H:%M"), "market_hours_now": hours, "as_of": as_of, "freshness": "END_OF_DAY" if end_of_day else "LIVE" if data.get("live") or getattr(a, "live", False) and hours else "AS_STATED"}
+    out = {"status": "ok", "asked_at_ist": now.strftime("%a %Y-%m-%d %H:%M"), "market_hours_now": hours, "next_weekdays": [f"{now + timedelta(days=n):%a %Y-%m-%d}" for n in range(1, 8) if (now + timedelta(days=n)).weekday() < 5][:3], "as_of": as_of, "freshness": "END_OF_DAY" if end_of_day else "LIVE" if data.get("live") or getattr(a, "live", False) and hours else "AS_STATED"}
     if end_of_day and not a.__dict__.get("date"):
         if (store.newest() - date.fromisoformat(as_of)).days > 5:
             out["freshness"] = "STALE"
             warnings.insert(0, f"The newest session available is {as_of}, which is old. Say so before giving any figure.")
         if store.unpublished:
-            warnings.append(f"NSE has no file for {', '.join(sorted(set(store.unpublished)))}: a holiday, or not published yet.")
-    out["data_line"] = f"Data: {', '.join(sources)} · as of {as_of}" + (" close · end of day, not live" if end_of_day else "")
+            warnings.append(f"These are the {as_of} prices. {', '.join(sorted(set(store.unpublished)))} had no trading, or its file is not out yet.")
+    out["data_line"] = f"Data: {', '.join(sources)} · as of {as_of if not end_of_day else f'{date.fromisoformat(as_of):%a} {as_of}'}" + (" close · end of day, not live" if end_of_day else "")
     if store.waiting and name != "status":
         out["status"] = "partial"
         w = store.waiting[0]

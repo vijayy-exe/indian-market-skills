@@ -9,19 +9,22 @@ allowed-tools: Bash(vj-market *), WebSearch
 
 Request: $ARGUMENTS
 
-1. Search the web for the latest 91-day Treasury bill yield, then `vj-market futures NIFTY --rate R`. Say what rate you used and its date.
+1. `vj-market futures RELIANCE`. Fair value uses the RBI's newest Treasury bill yield, shown in the output.
 2. `vj-market flows` shows who holds index and stock futures, and the F&O ban list.
 3. For the direction of the share itself, `vj-market stock SYMBOL`.
 
-Answer with: near-month price, premium or discount in points and percent, and against fair value; price and open interest change with the name for it; how open interest is spread across months; lot size and contract value; ban status for a share.
+Answer with: the build-up or unwinding from `all_expiries_together`; near-month price, premium or discount in points and percent, and against fair value; price and open interest change with the name for it; how open interest is spread across months; lot size and contract value; ban status for a share.
 
 - *Long build-up* is price up with open interest up, *short build-up* is down with up, *short covering* is up with down, *long unwinding* is down with down. They name two signs. They do not prove who acted.
-- In the days before expiry, open interest falls in the near month because positions roll. Look at the total across months before calling it unwinding.
+- Never name build-up or unwinding from one month. Near expiry the old month empties and the next fills, which is rolling and not a new view.
 - A discount before a dividend is normal.
 - A future controls the full contract value. Give that figure next to the lot size.
 
 ## Rules for every answer
-- **Say how fresh it is first.** Open with the date of the prices and that they are closing prices, from `data_line`. Only call a price live if `freshness` is `LIVE`.
+- **Run each `vj-market` command by itself**, as written. Do not join commands, pipe them or add `head`: that makes Claude stop and ask the user for permission. Send several separate calls at once instead.
+- **Dates:** today is `asked_at_ist` and the coming days are `next_weekdays`. Copy them; do not work out weekdays yourself. The Indian financial year is named after the year it ends, so October to December 2026 is Q3 FY27.
+- **Do not do sums the tool has done.** Ranges, widths, totals and directions are in the output, often under `in_words`. Copy them exactly.
+- **Say how fresh it is first.** Open with the date in `data_line` and that these are closing prices. Only call a price live if `freshness` is `LIVE`.
 - **Numbers come from the tool or a page you found in this conversation**, never from memory. Name the site and its date for anything from the web. If two sources differ, say so.
 - `status: partial` means history is still downloading. Run the same command again, up to four times, then answer with what there is and say what is missing.
 - `status: error`: give the message, then try a web search if that can answer it. Never fill a gap with a guess.
