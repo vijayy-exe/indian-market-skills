@@ -497,7 +497,8 @@ class Live(Case):
         with mock.patch("sys.stdin") as tty, mock.patch("getpass.getpass", return_value="t" * 40):
             tty.isatty.return_value = True
             self.assertEqual(self.run_tool("connect")["status"], "ok")
-        self.assertEqual(live.token_file().stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":  # Windows keeps permissions another way
+            self.assertEqual(live.token_file().stat().st_mode & 0o777, 0o600)
 
 
 class Skills(unittest.TestCase):
