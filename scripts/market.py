@@ -655,7 +655,7 @@ def futures(a, store):
         out.append({
             "expiry": r["x"], "expiry_weekday": f"{date.fromisoformat(r['x']):%A}", "days_left": days, "settlement": r["settle"], "spot": r["spot"], "lot_size": r["lot"], "one_lot_value": r["lot"] * r["settle"],
             "basis": r["settle"] - r["spot"], "basis_pct": gap, "basis_annualised_pct": gap * 365 / days if days else None,
-            "fair_value": fair, "premium_to_fair_value": r["settle"] - fair if fair else None,
+            "fair_value": fair, "rupees_or_points_above_fair_value": r["settle"] - fair if fair else None,
             "change_pct": change(r["c"], r["p"]), "volume_lots": r["v"], "open_interest": r["oi"], "oi_change": r["doi"],
             "share_of_open_interest_pct": r["oi"] / total * 100 if total else None,
             "price_and_oi": calc.build_up((r["c"] or 0) - (r["p"] or 0), r["doi"]),
@@ -680,12 +680,22 @@ def costs(a, store):
     out = calc.round_trip(a.segment, a.buy, a.sell, a.quantity, on, a.sell_date, a.broker)
     gross = (a.sell - a.buy) * a.quantity
     flat = calc.round_trip(a.segment, a.buy, a.buy, a.quantity, on, a.sell_date, a.broker)
+    tax = None
+    if a.tax_rate is not None:
+        if a.segment != "EQ_DELIVERY":
+            raise Problem("--tax-rate is for delivery trades. Intraday and F&O profit is business income, taxed with the rest of the user's income.")
+        if not 0 <= a.tax_rate <= 50:
+            raise Problem("give --tax-rate as a percent, such as 20")
+        gain = gross - float(out["total"] - out["stt"])  # STT cannot be taken off a capital gain
+        due = max(gain, 0) * a.tax_rate / 100 * 1.04
+        tax = {"taxable_gain": gain, "rate_pct": a.tax_rate, "cess_pct": 4, "tax_with_cess": due, "left_after_tax": gross - float(out["total"]) - due,
+               "assumes": "every charge except STT is deductible, 4% cess, no surcharge, no losses to set off and no exemption"}
     return {
-        "segment": a.segment, "quantity": a.quantity, "charges": money(out), "gross_profit": gross, "net_profit": gross - float(out["total"]),
+        "capital_gains_tax": tax, "segment": a.segment, "quantity": a.quantity, "charges": money(out), "gross_profit": gross, "net_profit": gross - float(out["total"]),
         "break_even_move_pct": float(flat["total"]) / (a.buy * a.quantity) * 100, "broker_profile": a.broker,
     }, [f"Charge rates checked {calc.RATES['checked']}"], on.isoformat(), [calc.RATES["note"]], [
         "Brokerage follows a typical discount broker. Yours may differ.",
-        "Income tax and slippage are not included.",
+        "Slippage is not included." if tax else "Income tax and slippage are not included.",
     ]
 
 
@@ -1079,7 +1089,7 @@ def parser():
     command(payoff, "profit and loss of an options position at expiry", flag("underlying"), flag("--leg", action="append", required=True, help="'sell 1 25500 CE', 'buy 1 25500 PE @ 95', 'buy 1 FUT' or 'hold 500 shares @ 1210'"), flag("--expiry", default="near"), rate)
     command(options, "option chain, volatility, Greeks and open interest", flag("underlying"), when, flag("--live", action="store_true", help="prices now, if a broker is connected"), flag("--expiry", default="near", help="near, next, month or YYYY-MM-DD"), rate, flag("--width", type=int, default=8, help="strikes each side of the spot"))
     command(futures, "basis, fair value and open interest", flag("underlying"), when, rate)
-    command(costs, "every charge on a buy and a sell", segment, flag("--buy", type=float, required=True), flag("--sell", type=float, required=True), flag("--quantity", type=int, required=True), when, flag("--sell-date", type=day), broker)
+    command(costs, "every charge on a buy and a sell", segment, flag("--buy", type=float, required=True), flag("--sell", type=float, required=True), flag("--quantity", type=int, required=True), when, flag("--sell-date", type=day), flag("--tax-rate", type=float, help="capital gains rate in percent, before cess; delivery only"), broker)
     command(size, "how many shares or lots fit a stated risk", *idea)
     command(risk, "check an idea for shares against common limits", *idea)
     command(news, "recent market headlines", flag("--about", help="words to look for, separated by commas"), flag("--hours", type=float, default=48), flag("--limit", type=int, default=30))

@@ -11,14 +11,14 @@ Request: $ARGUMENTS
 
 1. `vj-market costs --segment EQ_DELIVERY --buy 1200 --sell 1260 --quantity 100`. Segments: `EQ_DELIVERY`, `EQ_INTRADAY`, `FUT`, `OPT` (prices are premiums; quantity is units, so lots × lot size). For a short, the higher sell price still goes in `--sell`. Use `--date` and `--sell-date` for past trades, and `--broker none` to see charges without brokerage.
 2. Lot size: `vj-market futures SYMBOL`.
-3. **Tax** is not in the tool. Search the web for the current capital gains rates and F&O treatment, prefer incometax.gov.in, and give the financial year they apply to.
+3. **Tax:** search the web for the current rate, prefer incometax.gov.in, and give the financial year it applies to. For a delivery trade, then run step 1 again with `--tax-rate 20` (the rate you found, before cess) and copy `capital_gains_tax`; it adds the 4% cess and says what it assumes. Intraday and F&O profit is business income, so explain that instead.
 
 Answer with: net profit first; then a table of each charge and the total; then the break-even move. Point out the largest charge.
 
 - The rates come from broker pages and brokerage follows a typical discount broker. Say so, and that a contract note is the final word.
 - If the user names their broker, search for its current brokerage and say how the total would change.
 - Charges other than STT can usually be taken off a capital gain; STT cannot. A new Income-tax Act applies from 1 April 2026, so section numbers on older pages may be out of date.
-- For tax, explain the rule and show the arithmetic, and suggest a tax professional for anything beyond a simple case.
+- For tax, explain the rule and suggest a tax professional for anything beyond a simple case.
 
 ## Rules for every answer
 - **Run each `vj-market` command by itself**, as written. Do not join commands, pipe them or add `head`: that makes Claude stop and ask the user for permission. Send several separate calls at once instead.

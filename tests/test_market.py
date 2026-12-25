@@ -342,6 +342,16 @@ class Answers(Case):
         hedge = self.run_tool("payoff", "NIFTY", "--leg", "buy 1 FUT @ 25050", "--leg", "sell 1 25500 CE @ 50")["data"]
         self.assertEqual((hedge["most_you_can_make"], hedge["break_even_at"]), (500 * 65, [25000]))
 
+    def test_tax_on_a_delivery_gain_by_hand(self):
+        trade = ("costs", "--segment", "EQ_DELIVERY", "--buy", 300, "--sell", 312, "--quantity", 500, "--tax-rate", 20)
+        d = self.run_tool(*trade)["data"]
+        gain = 6000 - (d["charges"]["total"] - 306)
+        self.assertAlmostEqual(d["capital_gains_tax"]["tax_with_cess"], gain * 0.208, 1)
+        self.assertAlmostEqual(d["capital_gains_tax"]["left_after_tax"], d["net_profit"] - gain * 0.208, 1)
+        loss = self.run_tool("costs", "--segment", "EQ_DELIVERY", "--buy", 312, "--sell", 300, "--quantity", 500, "--tax-rate", 20)["data"]
+        self.assertEqual(loss["capital_gains_tax"]["tax_with_cess"], 0)
+        self.assertEqual(self.run_tool("costs", "--segment", "FUT", "--buy", 300, "--sell", 312, "--quantity", 500, "--tax-rate", 20)["status"], "error")
+
     def test_shares_already_held_can_be_hedged(self):
         legs = ["--leg", "hold 500 shares @ 990", "--leg", "buy 1 950 PE", "--leg", "sell 1 1050 CE"]
         d = self.run_tool("payoff", "RELIANCE", *legs)["data"]
