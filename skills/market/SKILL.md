@@ -9,7 +9,7 @@ allowed-tools: Bash(vj-market *), WebSearch
 
 Options from the user: $ARGUMENTS
 
-1. Run together: `vj-market brief`, `vj-market flows --limit 5`, `vj-market filings --kind corporate_actions,board_meetings,sebi,rbi --limit 6`, `vj-market news --hours 48`. Add `--date YYYY-MM-DD` to the first two for an earlier session, and leave out the others.
+1. Run together: `vj-market brief`, `vj-market flows --limit 5`, `vj-market calendar` (copy its days exactly for what is due next), `vj-market filings --kind board_meetings,sebi,rbi --limit 6`, `vj-market news --hours 48`. Add `--date YYYY-MM-DD` to the first two for an earlier session, and leave out the others.
 2. If the user wants the market now, or it is a trading day before the open, also run `vj-market live NIFTY,BANKNIFTY,INDIAVIX`. If no broker is connected, search the web for the level now, GIFT Nifty and overseas markets.
 3. Search the web for the FII and DII cash figures of the session and for the reason given for the move. Report a reason as what the source says, not as fact.
 

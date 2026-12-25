@@ -805,8 +805,8 @@ def risk(a, store):
     flags = flags_for(store, symbol, bars[-1]["d"])
     marked = flags.get("surveillance")
     check("exchange surveillance flags", marked and "; ".join(marked) if marked is None or marked else "none", lambda v: v == "none", "warn if any", f"price band {flags.get('price_band', 'unknown')}; flagged shares can be hard to exit")
-    coming = [f for f in filings_of(store, "corporate_actions") + filings_of(store, "board_meetings") if same_company(store, symbol, f["company"])]
-    check("ex-date or board meeting in NSE's feed", "; ".join(f"{f['company']}: {f['detail']}" for f in coming)[:300] or None, lambda v: False, "warn if any", "the feed lists the newest items only, so UNKNOWN does not mean none. Look up the next results date")
+    coming = [f for f in filings_of(store, "corporate_actions") + filings_of(store, "board_meetings") if same_company(store, symbol, f["company"]) and not f.get("already_passed")]
+    check("ex-date or board meeting in NSE's feed", "; ".join(f"{f['company']}: " + (f"ex-date {f['ex_date']}, " if f.get("ex_date") else "") + f['detail'] for f in coming)[:300] or None, lambda v: False, "warn if any", "the feed lists the newest items only, so UNKNOWN does not mean none. Look up the next results date")
     order = ("PASS", "UNKNOWN", "WARNING", "BLOCK")
     data = {"verdict": max((c["result"] for c in checks if c["result"] != "UNKNOWN"), key=order.index, default="UNKNOWN"), "checks": checks, "idea": data, "last_close": bars[-1]["c"]}
     return data, ["NSE daily shares file", f"Charge rates checked {calc.RATES['checked']}"], bars[-1]["d"], notes + [calc.RATES["note"]], [
@@ -840,13 +840,26 @@ def moment(text):
     return None
 
 
+def ex_date(text, today):
+    """The ex-date with its weekday, and the last day to buy: the weekday before it."""
+    try:
+        ex = datetime.strptime(text.strip(), "%d-%b-%Y").date()
+    except ValueError:
+        return {"ex_date": text.strip()}
+    buy = ex - timedelta(days=1)
+    while buy.weekday() > 4:
+        buy -= timedelta(days=1)
+    late = {"already_passed": True} if buy < today else {"last_day_to_buy": f"{buy:%a %Y-%m-%d}, or the trading day before if that is a holiday"}
+    return {"ex_date": f"{ex:%a %Y-%m-%d}", **late}
+
+
 def filings_of(store, kind):
     out = []
     try:
         for title, link, detail, at in feed(store, f"{HOST}/content/RSS/{FILINGS[kind]}.xml"):
             company, _, when = title.partition(" - Ex-Date:")
             detail = " | ".join(x.strip() for x in detail.split("|") if x.strip() and not x.strip().endswith(":-"))[:400]
-            out.append({"kind": kind, "company": company.strip(), **({"ex_date": when.strip()} if when else {}), "detail": detail, "published_ist": at and at.strftime("%Y-%m-%d %H:%M"), "link": link})
+            out.append({"kind": kind, "company": company.strip(), **(ex_date(when, store.now.date()) if when else {}), "detail": detail, "published_ist": at and at.strftime("%Y-%m-%d %H:%M"), "link": link})
     except (Unavailable, NotFound, ET.ParseError):
         pass
     return out
@@ -886,6 +899,51 @@ def filings(a, store):
         warnings.append(f"Nothing in the feed now for: {', '.join(empty)}. NSE clears some feeds overnight, so this does not mean nothing was filed.")
     return {"counts": counts, "items": out}, ["NSE filing feeds" + ("" if symbol else ", SEBI and RBI feeds")], store.now.strftime("%Y-%m-%d %H:%M IST"), warnings, [
         "Each feed holds only the newest items. For older filings, search the company's page on the exchange site.",
+    ]
+
+
+def calendar(a, store):
+    """The coming weekdays in order, with expiries, ex-dates and last days to buy on the right day."""
+    today, warnings = store.now.date(), []
+    days = [d for d in (today + timedelta(days=n) for n in range(a.days * 2 + 7)) if d.weekday() < 5][: a.days]
+    events = {d: [] for d in days}
+    later = []
+
+    def add(d, what):
+        if d in events:
+            events[d].append(what)
+        elif d > days[-1]:
+            later.append((d, what))
+
+    store.load("fo", 1, None)
+    newest = store.last_day("fo")
+    if newest:
+        for expiry in sorted({r["x"] for r in store.table("select distinct x from fo where d = ? and x >= ? and x <= ?", (newest, today.isoformat(), days[-1].isoformat()))}):
+            names = [r["s"] for r in store.table("select distinct s from fo where d = ? and x = ? order by s", (newest, expiry))]
+            index = [f"{s} ({expiry_kind(store, s, newest, expiry)})" for s in names if s in broker.INDEX_KEYS]
+            shares = len(names) - len(index)
+            add(date.fromisoformat(expiry), "F&O expiry on NSE: " + ", ".join(index + ([f"{shares} shares (monthly)"] if shares else [])))
+    else:
+        warnings.append("Expiry dates could not be downloaded.")
+    for f in filings_of(store, "corporate_actions"):
+        if "ex_date" not in f or f.get("already_passed"):
+            continue
+        purpose = re.search(r"PURPOSE:([^|]*)", f["detail"])
+        purpose = purpose.group(1).strip() if purpose else f["detail"]
+        try:
+            ex = datetime.strptime(f["ex_date"], "%a %Y-%m-%d").date()
+        except ValueError:
+            continue
+        buy = datetime.strptime(f["last_day_to_buy"][:14], "%a %Y-%m-%d").date()
+        add(buy, f"Last day to buy {f['company']} for: {purpose}")
+        add(ex, f"Ex-date: {f['company']}, {purpose}")
+    return {
+        "days": [{"day": f"{d:%a %Y-%m-%d}", "events": events[d]} for d in days],
+        "later": [f"{d:%a %Y-%m-%d}: {what}" for d, what in sorted(later)],
+        "search_the_web_for": ["exchange holidays", "results dates", "IPO dates", "RBI policy", "US Fed", "Sensex and Bankex expiry (BSE)"],
+    }, ["NSE daily derivatives file, NSE corporate actions feed"], store.now.strftime("%Y-%m-%d %H:%M IST"), warnings, [
+        "These are weekdays, not confirmed trading days. If a day is a holiday, the last day to buy moves to the trading day before.",
+        "The corporate actions feed holds only the newest items, so other ex-dates may exist.",
     ]
 
 
@@ -1085,6 +1143,7 @@ def parser():
     command(live, "prices now, if a broker is connected", flag("symbols", help="separated by commas"))
     command(flows, "FII, DII and other positions, large deals, F&O ban list", when, flag("--symbol", help="only this share's deals"), flag("--limit", type=int, default=10))
     command(filings, "newest exchange filings, SEBI and RBI releases", flag("--symbol"), flag("--kind", default="all", help=", ".join([*FILINGS, *REGULATORS])), flag("--limit", type=int, default=10))
+    command(calendar, "the coming weekdays with expiries, ex-dates and last days to buy", flag("--days", type=int, choices=range(1, 31), default=6, metavar="N", help="weekdays to show"))
     command(backtest, "what followed a setup in the past", flag("setup"), when, flag("--universe", default="nifty50"), flag("--hold", type=int, default=10, help="sessions"), flag("--sessions", type=int, default=250))
     command(payoff, "profit and loss of an options position at expiry", flag("underlying"), flag("--leg", action="append", required=True, help="'sell 1 25500 CE', 'buy 1 25500 PE @ 95', 'buy 1 FUT' or 'hold 500 shares @ 1210'"), flag("--expiry", default="near"), rate)
     command(options, "option chain, volatility, Greeks and open interest", flag("underlying"), when, flag("--live", action="store_true", help="prices now, if a broker is connected"), flag("--expiry", default="near", help="near, next, month or YYYY-MM-DD"), rate, flag("--width", type=int, default=8, help="strikes each side of the spot"))
@@ -1110,7 +1169,7 @@ def answer(a, store):
     end_of_day = name in END_OF_DAY and not getattr(a, "live", False) or (name == "live" and not broker.token())
     now, minute = store.now, store.now.hour * 60 + store.now.minute
     hours = now.weekday() < 5 and 555 <= minute < 930
-    out = {"status": "ok", "asked_at_ist": now.strftime("%a %Y-%m-%d %H:%M"), "market_hours_now": hours, "next_weekdays": [f"{now + timedelta(days=n):%a %Y-%m-%d}" for n in range(1, 8) if (now + timedelta(days=n)).weekday() < 5][:3], "as_of": as_of, "freshness": "END_OF_DAY" if end_of_day else "LIVE" if data.get("live") or getattr(a, "live", False) and hours else "AS_STATED"}
+    out = {"status": "ok", "asked_at_ist": now.strftime("%a %Y-%m-%d %H:%M"), "market_hours_now": hours, "next_weekdays": [f"{now + timedelta(days=n):%a %Y-%m-%d}" for n in range(1, 8) if (now + timedelta(days=n)).weekday() < 5], "as_of": as_of, "freshness": "END_OF_DAY" if end_of_day else "LIVE" if data.get("live") or getattr(a, "live", False) and hours else "AS_STATED"}
     if end_of_day and not a.__dict__.get("date"):
         if (store.newest() - date.fromisoformat(as_of)).days > 5:
             out["freshness"] = "STALE"

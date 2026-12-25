@@ -352,6 +352,22 @@ class Answers(Case):
         self.assertEqual(loss["capital_gains_tax"]["tax_with_cess"], 0)
         self.assertEqual(self.run_tool("costs", "--segment", "FUT", "--buy", 300, "--sell", 312, "--quantity", 500, "--tax-rate", 20)["status"], "error")
 
+    def test_the_calendar_puts_events_on_the_right_day(self):
+        d = self.run_tool("calendar", "--days", 4)["data"]
+        got = {x["day"]: x["events"] for x in d["days"]}
+        self.assertEqual(list(got), ["Thu 2026-12-24", "Fri 2026-12-25", "Mon 2026-12-28", "Tue 2026-12-29"])
+        self.assertEqual(got["Mon 2026-12-28"], ["Last day to buy Reliance Industries Limited for: DIVIDEND"])
+        self.assertIn("NIFTY (monthly)", got["Tue 2026-12-29"][0])
+        self.assertEqual(got["Tue 2026-12-29"][1], "Ex-date: Reliance Industries Limited, DIVIDEND")
+
+    def test_the_last_day_to_buy_before_an_ex_date(self):
+        today = date(2026, 12, 26)
+        tuesday, monday = market.ex_date("29-Dec-2026", today), market.ex_date("04-Jan-2027", today)
+        self.assertEqual((tuesday["ex_date"], tuesday["last_day_to_buy"][:14]), ("Tue 2026-12-29", "Mon 2026-12-28"))
+        self.assertEqual(monday["last_day_to_buy"][:14], "Fri 2027-01-01")
+        self.assertTrue(market.ex_date("24-Dec-2026", today)["already_passed"])
+        self.assertEqual(market.ex_date("soon", today), {"ex_date": "soon"})
+
     def test_shares_already_held_can_be_hedged(self):
         legs = ["--leg", "hold 500 shares @ 990", "--leg", "buy 1 950 PE", "--leg", "sell 1 1050 CE"]
         d = self.run_tool("payoff", "RELIANCE", *legs)["data"]
@@ -399,7 +415,7 @@ class Answers(Case):
 
     def test_filings_and_news(self):
         d = self.run_tool("filings", "--symbol", "RELIANCE")["data"]["items"]
-        self.assertEqual((d[0]["ex_date"], d[0]["detail"]), ("29-Dec-2026", "SERIES:EQ | PURPOSE:DIVIDEND"))
+        self.assertEqual((d[0]["ex_date"], d[0]["detail"]), ("Tue 2026-12-29", "SERIES:EQ | PURPOSE:DIVIDEND"))
         out = self.run_tool("news", "--about", "reliance")
         self.assertEqual([x["title"] for x in out["data"]["items"]], ["Reliance & rivals"])
         self.assertIn("mint could not be read", out["warnings"][0])
@@ -410,7 +426,7 @@ class Answers(Case):
     def test_brief(self):
         d = self.run_tool("brief")
         self.assertEqual(d["as_of"], "2026-12-24")
-        self.assertEqual(d["next_weekdays"], ["Fri 2026-12-25", "Mon 2026-12-28", "Tue 2026-12-29"])
+        self.assertEqual(d["next_weekdays"], ["Fri 2026-12-25", "Mon 2026-12-28", "Tue 2026-12-29", "Wed 2026-12-30", "Thu 2026-12-31"])
         self.assertEqual(d["data"]["breadth_nifty500"]["counted"], 4)
 
 

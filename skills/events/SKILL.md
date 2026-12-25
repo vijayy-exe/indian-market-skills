@@ -9,13 +9,13 @@ allowed-tools: Bash(vj-market *), WebSearch
 
 Request: $ARGUMENTS
 
-1. Start from `asked_at_ist` and write down the dates of the next five weekdays before anything else. Then `vj-market filings --kind corporate_actions,board_meetings,results,sebi,rbi`, with `--symbol SYMBOL` for one company. NSE clears some feeds overnight, so an empty feed is not proof of nothing.
-2. Expiry dates: `vj-market futures NIFTY` for monthly and `vj-market options NIFTY` for the list of option expiries, or the share's symbol.
+1. `vj-market calendar` gives the coming weekdays with F&O expiries, ex-dates and last days to buy already on the right day (`--days 10` for two weeks). **Copy each row's day and date exactly; add web findings to those rows.** For one company or for regulator news: `vj-market filings --kind corporate_actions,board_meetings,results,sebi,rbi`, with `--symbol SYMBOL` for one company. NSE clears some feeds overnight, so an empty feed is not proof of nothing.
+2. Later expiries, or one share's: `vj-market options SYMBOL` lists them.
 3. **Search the web** for the rest: results dates, the RBI policy calendar, the NSE holiday list for the year, IPO dates, US Fed dates and the Budget. Prefer nseindia.com, rbi.org.in and the company's site.
 
 Answer with a table in date order: date and weekday, event, who it affects, source. Put anything in the next five trading days first, and mark dates that are expected and not confirmed.
 
-- For a dividend, bonus or split, the user must own the share **before** the ex-date. Give the ex-date, not only the record date.
+- For a dividend, bonus or split, the user must own the share **before** the ex-date. Copy `ex_date` and `last_day_to_buy`, weekdays included.
 - The price falls by about the dividend on the ex-date. Mention it if they plan to buy for the dividend.
 - "Is the market open?" needs the exchange's holiday list for that year, not a guess from the calendar.
 
