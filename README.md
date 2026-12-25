@@ -85,3 +85,7 @@ claude plugin validate --strict .
 ```
 
 `scripts/calc.py` has the calculations, `scripts/store.py` the downloads, `scripts/market.py` the commands and `scripts/live.py` the optional live prices. The tests use made-up prices and no network.
+
+## Licence
+
+[MIT](LICENSE). It covers the code and skills in this repo, not the market data they download, which stays under its publishers' own terms.
