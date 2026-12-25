@@ -1,91 +1,118 @@
-# Indian market skills for Claude
+<p align="center"><img src="assets/banner.svg" alt="Indian market skills for Claude" width="100%"></p>
 
-Eighteen skills that let Claude answer questions about Indian markets with real numbers: shares, options, futures, sectors, FII and DII positions, filings, news, position size, risk and charges.
+<p align="center">
+  <a href="https://github.com/vijayy-exe/indian-market-skills/actions/workflows/checks.yml"><img src="https://github.com/vijayy-exe/indian-market-skills/actions/workflows/checks.yml/badge.svg" alt="Checks"></a>
+  <img src="https://img.shields.io/badge/python-3.9%2B-12192B" alt="Python 3.9 or later">
+  <img src="https://img.shields.io/badge/packages_to_install-none-12192B" alt="No packages to install">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-12192B" alt="MIT licence"></a>
+</p>
 
-The numbers come from NSE's official daily files, which your own computer downloads, and are worked out by a small Python tool in this repo. Claude reads the results and explains them. There is no server, database, account or API key to set up.
+Ask Claude about Indian markets in plain words. Eighteen skills cover shares, options, futures, sectors, FII and DII positions, news, position size, risk and charges.
+
+A small Python tool does the arithmetic and Claude explains the result, so prices and calculations aren't guessed. Every answer says how old its prices are.
+
+> [!IMPORTANT]
+> The tool downloads NSE's daily files to your computer. [NSE's terms of use](https://www.nseindia.com/static/nse-terms-of-use) prohibit automated data collection and copying of its content. Read [Data and permissions](#data-and-permissions) before you install.
+
+## Try asking
+
+- *How is HDFC Bank looking?*
+- *I have ₹3 lakh. How many SBI shares can I buy at 1,000 with a stop at 970, risking 1%?*
+- *Show me the payoff of an iron condor on Nifty for this expiry.*
+- *I hold 500 Reliance shares. How do I protect them until January?*
+- *By when do I have to buy Indian Oil to get the dividend?*
+- *Have 20-day breakouts in Nifty 50 shares worked over the last year?*
+
+### What you get back
+
+*"I bought 500 shares at ₹300 and sold them a month later at ₹312. What do I keep?"*
+
+| | |
+|---|---:|
+| Gross profit | ₹6,000.00 |
+| STT | −₹306.00 |
+| Exchange, SEBI, stamp duty, DP charge and GST | −₹48.93 |
+| Capital gains tax at 20%, plus 4% cess | −₹1,237.82 |
+| **You keep** | **₹4,407.25** |
+
+The price had to rise 0.23% just to cover the charges. This assumes a discount broker with no delivery brokerage.
 
 ## Install
 
-You need [Claude Code](https://claude.com/claude-code) (the terminal, or the Code tab of the desktop app) and Python 3.9 or later. In Claude Code, type:
+You need [Claude Code](https://claude.com/claude-code), in the terminal or the desktop app's Code tab, and Python 3.9 or later. In Claude Code, type:
 
 ```
 /plugin marketplace add vijayy-exe/indian-market-skills
 /plugin install vj@indian-markets
 ```
 
-Then ask a question in plain words, or call a skill by name:
+Then ask a question, or call a skill by name, such as `/vj:stock Reliance`. No account or API key is needed.
 
-```
-/vj:market
-/vj:stock Reliance
-/vj:strategy iron condor on Nifty
-```
-
-The first time a skill runs, Claude asks whether it may use the skill and the `vj-market` command. Choose the option to always allow it. It only downloads public files and does sums.
+- Claude asks before it first uses the `vj-market` command. Choose "always allow" to stop it asking again.
+- The first question about a share takes about five minutes, while a year of history downloads. Later answers are much quicker.
+- The skills run in Claude Code. The regular chat at claude.ai can't run the tool.
 
 ## The skills
 
-| Skill | Ask it |
-|---|---|
-| `/vj:ask` | Anything about Indian markets. It picks the right data. |
-| `/vj:market` | How is the market, and why did it move? |
-| `/vj:live` | What is the price now? |
-| `/vj:stock` | How is this share looking? Trend, levels, delivery, surveillance. |
-| `/vj:company` | Is the business doing well? Results, valuation, peers. |
-| `/vj:scan` | Which shares are breaking out? |
-| `/vj:backtest` | Has that pattern worked? |
-| `/vj:sectors` | Which sectors lead and lag? |
-| `/vj:options` | What does the option chain show? IV, Greeks, open interest. |
-| `/vj:strategy` | What can this options position make and lose? |
-| `/vj:futures` | Premium, open interest build-up, lot size. |
-| `/vj:flows` | What are FIIs and DIIs doing? Bulk deals, F&O ban. |
-| `/vj:news` | What is the news on this company? |
-| `/vj:events` | Results, dividends, expiries, RBI dates, holidays. |
-| `/vj:size` | How many shares or lots for the risk I want to take? |
-| `/vj:risk` | What could go wrong with this trade? |
-| `/vj:costs` | What do I pay in charges, and what is left? |
-| `/vj:setup` | Check the install, download history, connect live prices. |
+| | Skill | Ask it |
+|---|---|---|
+| **Market** | `/vj:market` | How is the market, and why did it move? |
+| | `/vj:sectors` | Which sectors lead and lag? |
+| | `/vj:flows` | What are FIIs and DIIs doing? Bulk deals, F&O ban |
+| | `/vj:news` | What is the news on this company? |
+| | `/vj:events` | Dividends, expiries, results, RBI dates, holidays |
+| | `/vj:live` | What is the price now? |
+| **Shares** | `/vj:stock` | Trend, levels, delivery, surveillance |
+| | `/vj:company` | Results, valuation, peers |
+| | `/vj:scan` | Which shares are breaking out? |
+| | `/vj:backtest` | Has that pattern worked before? |
+| **F&O** | `/vj:options` | Option chain, IV, Greeks, open interest |
+| | `/vj:strategy` | What can this position make and lose? |
+| | `/vj:futures` | Premium, build-up, lot size |
+| **Before a trade** | `/vj:size` | How many shares or lots for my risk? |
+| | `/vj:risk` | What could go wrong? |
+| | `/vj:costs` | Charges, tax and what is left |
+| **Help** | `/vj:ask` | Anything else about Indian markets |
+| | `/vj:setup` | Check the install, connect live prices |
 
-## How fresh the data is
+## How fresh is it?
 
 | Data | Updated |
 |---|---|
 | Prices, options, futures, delivery, positions, deals | After each session, in the evening |
-| Exchange filings, SEBI, RBI, headlines | Within minutes of publication |
-| Repo rate, Treasury bill and bond yields, the rupee | Daily, from the RBI |
-| Results, valuation, FII and DII cash figures, IPOs, holidays | Claude searches the web and cites the page |
-| Live prices and option chains | Only if you connect an Upstox account, which is optional: `/vj:setup live` |
+| Exchange filings, SEBI, RBI, headlines | Usually within minutes |
+| Repo rate, bond yields, the rupee | Daily, from the RBI |
+| Results, valuation, FII and DII cash figures, IPOs, holidays | From a web search, with links |
+| Live prices and option chains | Only if you connect Upstox |
 
-Every answer says the date of its prices. Without a broker, prices are closing prices and are described that way.
+**Live prices are experimental.** They need your own Upstox Analytics Token, and they have not yet been tried against a real feed. Run `/vj:setup live` to connect. The token goes into your own terminal, never into the chat.
 
-The first question about a share takes about five minutes while a year of history downloads, because the tool asks NSE for one file a second. After that, answers take seconds. A year of history is about 100 MB, in `~/.cache/indian-markets`.
+## Limits
 
-## What it will not do
+- It can't place orders. There is no code for it.
+- It won't tell you to buy or sell, or predict a price.
+- It leaves missing data missing, and says so.
+- Web answers can be wrong. IPO dates in particular differ between sites, so check them before acting.
+- It has no intraday history, margin figures, Sensex or Bankex options, or prices for shares listed only on BSE.
+- Dividends and small bonus issues are not adjusted for in past prices. Large splits are, with a note.
+- Charge rates were checked on broker pages in November 2026. Your contract note is the final word.
 
-- Place orders. It has no code for it, and the live price connection can only read prices.
-- Tell you to buy or sell, or predict prices.
-- Fill a gap with a guess. If data is missing, it says so.
+## Data and permissions
 
-It also does not cover intraday history, margins, or price history for shares listed only on BSE.
+**NSE.** The terms of use on its website, read on 26 December 2026, prohibit "any systematic or automated data collection activities" and copying or storing its content. This project has no permission or licence from NSE. If you use the download, whether you may is between you and NSE; [NSE Data & Analytics](https://www.nseindia.com/static/market-data/nse-data-policy) licenses its data.
 
-## Good to know
+**Upstox.** Its [API policy](https://upstox.com/developer/api-documentation/api-usage-policy/) allows private use and forbids sharing the data with others.
 
-- Brokerage follows a typical discount broker, and charge rates were checked on broker pages in November 2026. Your contract note is the final word. The rates are in [`scripts/rates.json`](scripts/rates.json).
-- Large splits are found from the price and adjusted for, with a note. Dividends and small bonus issues are not.
-- NSE's files are for your own use and must not be passed on. Each user downloads their own copy, and this repo contains no market data.
-- These skills run in Claude Code. The regular chat at claude.ai cannot run the tool.
+**This repo** contains no market data. Downloads stay on your computer, in `~/.cache/indian-markets` (about 100 MB for a year). See [SECURITY.md](SECURITY.md) for every address the tool contacts.
 
-For research and learning. This is not investment advice, and the author is not a SEBI-registered adviser.
+This is for research and learning. It is not investment advice, and the author is not a SEBI-registered adviser. The project is not connected with or endorsed by NSE, SEBI, RBI, Upstox or Anthropic.
 
 ## For developers
 
 ```
 python3 -m unittest discover tests
-claude plugin validate --strict .
 ```
 
-`scripts/calc.py` has the calculations, `scripts/store.py` the downloads, `scripts/market.py` the commands and `scripts/live.py` the optional live prices. The tests use made-up prices and no network.
+The tests use made-up prices and no network, and run on macOS, Linux and Windows. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 
-## Licence
-
-[MIT](LICENSE). It covers the code and skills in this repo, not the market data they download, which stays under its publishers' own terms.
+[MIT licence](LICENSE) for the code and skills. It does not cover the market data.

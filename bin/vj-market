@@ -1,3 +1,10 @@
 #!/bin/sh
-# Runs the market tool with any Python 3.9 or later.
-exec "${VJ_PYTHON:-python3}" "$(dirname "$0")/../scripts/market.py" "$@"
+# Runs the market tool with the first Python 3.9 or later it finds.
+tool="$(dirname "$0")/../scripts/market.py"
+for python in "${VJ_PYTHON:-python3}" python3 python; do
+  if "$python" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
+    exec "$python" "$tool" "$@"
+  fi
+done
+echo '{"status": "error", "message": "Python 3.9 or later was not found", "next": "Ask the user to install Python from python.org, then try again."}'
+exit 1

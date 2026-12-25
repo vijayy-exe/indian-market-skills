@@ -360,6 +360,22 @@ class Answers(Case):
         self.assertIn("NIFTY (monthly)", got["Tue 2026-12-29"][0])
         self.assertEqual(got["Tue 2026-12-29"][1], "Ex-date: Reliance Industries Limited, DIVIDEND")
 
+    def test_old_and_repeated_filings_are_left_out(self):
+        one = "<item><title>{}</title><link>https://x/IT_1_2_{}044642_WEB.xml</link><description>TYPE:Equity</description></item>"
+        feed = "<rss><channel>" + one.format("New Ltd", "20122026") * 2 + one.format("Old Ltd", "02052026") + "</channel></rss>"
+        s = self.store()
+        get = s.get
+        s.get = lambda url: feed.encode() if "Insider_Trading" in url else get(url)
+        out = self.run_tool("filings", "--kind", "insider_trading", store=s)
+        self.assertEqual([(x["company"], x["published_ist"]) for x in out["data"]["items"]], [("New Ltd", "2026-12-20")])
+        self.assertIn("1 insider_trading", out["warnings"][0])
+
+    def test_a_feed_with_entities_is_refused(self):
+        s = self.store()
+        s.get = lambda url: b'<!DOCTYPE x [<!ENTITY a "b">]><rss/>'
+        with self.assertRaises(market.Unavailable):
+            market.feed(s, "https://x/feed")
+
     def test_the_last_day_to_buy_before_an_ex_date(self):
         today = date(2026, 12, 26)
         tuesday, monday = market.ex_date("29-Dec-2026", today), market.ex_date("04-Jan-2027", today)

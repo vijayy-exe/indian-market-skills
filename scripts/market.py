@@ -10,6 +10,7 @@ import html
 import json
 import math
 import re
+import sqlite3
 import sys
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
@@ -818,8 +819,10 @@ def risk(a, store):
 
 def feed(store, url):
     """[(title, link, summary, time in IST or None)] from one RSS feed."""
-    out = []
-    for item in ET.fromstring(store.small(url, 0.05).lstrip(b"\xef\xbb\xbf")).iter("item"):
+    out, body = [], store.small(url, 0.05).lstrip(b"\xef\xbb\xbf")
+    if b"<!ENTITY" in body:  # a feed has no use for these, and they can be made to fill the memory
+        raise Unavailable(f"{url} is not a plain feed")
+    for item in ET.fromstring(body).iter("item"):
         out.append((plain(item.findtext("title")), (item.findtext("link") or "").strip(), plain(item.findtext("description")), moment(item.findtext("pubDate"))))
     return out
 
@@ -859,7 +862,13 @@ def filings_of(store, kind):
         for title, link, detail, at in feed(store, f"{HOST}/content/RSS/{FILINGS[kind]}.xml"):
             company, _, when = title.partition(" - Ex-Date:")
             detail = " | ".join(x.strip() for x in detail.split("|") if x.strip() and not x.strip().endswith(":-"))[:400]
-            out.append({"kind": kind, "company": company.strip(), **(ex_date(when, store.now.date()) if when else {}), "detail": detail, "published_ist": at and at.strftime("%Y-%m-%d %H:%M"), "link": link})
+            at = at and at.strftime("%Y-%m-%d %H:%M")
+            stamp = re.search(r"_(\d\d)(\d\d)(20\d\d)\d{6}_WEB", link)
+            if not at and stamp:  # insider trading items carry their date in the link only
+                at = "-".join(reversed(stamp.groups()))
+            item = {"kind": kind, "company": company.strip(), **(ex_date(when, store.now.date()) if when else {}), "detail": detail, "published_ist": at, "link": link}
+            if item not in out:
+                out.append(item)
     except (Unavailable, NotFound, ET.ParseError):
         pass
     return out
@@ -878,7 +887,8 @@ def filings(a, store):
     unknown = [k for k in kinds if k not in FILINGS and k not in REGULATORS]
     if unknown:
         raise Problem(f"unknown kind {', '.join(unknown)}. Choose from {', '.join([*FILINGS, *REGULATORS])}")
-    symbol, out, counts, warnings = a.symbol and symbol_of(a.symbol), [], {}, []
+    symbol, out, counts, warnings, old = a.symbol and symbol_of(a.symbol), [], {}, [], []
+    cutoff = (store.now.date() - timedelta(days=a.days)).isoformat()
     for k in kinds:
         if k in FILINGS:
             found = filings_of(store, k)
@@ -892,8 +902,15 @@ def filings(a, store):
             except (Unavailable, NotFound, ET.ParseError) as e:
                 warnings.append(f"{k} could not be read: {e}")
                 continue
+        if k != "corporate_actions":  # those are about a coming date, whenever they were announced
+            recent = [f for f in found if (f["published_ist"] or "9") >= cutoff]
+            if len(recent) < len(found):
+                old.append(f"{len(found) - len(recent)} {k}")
+            found = recent
         counts[k] = len(found)
         out += found[: a.limit]
+    if old:
+        warnings.append(f"Left out as older than {a.days} days: {', '.join(old)}.")
     empty = [k for k, n in counts.items() if not n]
     if empty:
         warnings.append(f"Nothing in the feed now for: {', '.join(empty)}. NSE clears some feeds overnight, so this does not mean nothing was filed.")
@@ -1142,7 +1159,7 @@ def parser():
     command(scan, "shares matching written setups", when, flag("--universe", default="nifty50", help="nifty50, niftynext50, nifty500, or symbols separated by commas"), flag("--setups", default="all"))
     command(live, "prices now, if a broker is connected", flag("symbols", help="separated by commas"))
     command(flows, "FII, DII and other positions, large deals, F&O ban list", when, flag("--symbol", help="only this share's deals"), flag("--limit", type=int, default=10))
-    command(filings, "newest exchange filings, SEBI and RBI releases", flag("--symbol"), flag("--kind", default="all", help=", ".join([*FILINGS, *REGULATORS])), flag("--limit", type=int, default=10))
+    command(filings, "newest exchange filings, SEBI and RBI releases", flag("--symbol"), flag("--kind", default="all", help=", ".join([*FILINGS, *REGULATORS])), flag("--limit", type=int, default=10), flag("--days", type=int, default=30, help="leave out items older than this"))
     command(calendar, "the coming weekdays with expiries, ex-dates and last days to buy", flag("--days", type=int, choices=range(1, 31), default=6, metavar="N", help="weekdays to show"))
     command(backtest, "what followed a setup in the past", flag("setup"), when, flag("--universe", default="nifty50"), flag("--hold", type=int, default=10, help="sessions"), flag("--sessions", type=int, default=250))
     command(payoff, "profit and loss of an options position at expiry", flag("underlying"), flag("--leg", action="append", required=True, help="'sell 1 25500 CE', 'buy 1 25500 PE @ 95', 'buy 1 FUT' or 'hold 500 shares @ 1210'"), flag("--expiry", default="near"), rate)
@@ -1185,6 +1202,8 @@ def answer(a, store):
 
 
 def main(argv=None, store=None):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")  # Windows would otherwise fail on the rupee sign
     a = parser().parse_args(argv)
     try:
         out = answer(a, store or Store(budget=a.budget))
@@ -1192,6 +1211,8 @@ def main(argv=None, store=None):
         out = {"status": "error", "message": str(e), "next": "Tell the user this message. Do not fill the gap from memory."}
     except NotFound as e:
         out = {"status": "error", "message": f"NSE has no file at {e}", "next": "Tell the user this message. Do not fill the gap from memory."}
+    except (sqlite3.Error, OSError) as e:
+        out = {"status": "error", "message": f"the data folder could not be used: {e}", "next": "Tell the user this message. If the file is damaged, deleting ~/.cache/indian-markets makes the tool download again."}
     print(json.dumps(tidy(out), ensure_ascii=False, indent=1))
     return 0 if out["status"] != "error" else 1
 

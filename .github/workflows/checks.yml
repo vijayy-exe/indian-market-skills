@@ -1,0 +1,37 @@
+name: checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.9", "3.14"]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      # The tests use made-up prices. Nothing here contacts an exchange.
+      - run: python -m unittest discover tests
+      - name: The command starts and calculates without a network
+        run: |
+          bin/vj-market status
+          bin/vj-market costs --segment EQ_DELIVERY --buy 300 --sell 312 --quantity 500 --tax-rate 20 | tee out.json
+          grep -q '"total": 354.93' out.json
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.0 git /repo --redact --verbose
