@@ -1,0 +1,9 @@
+{
+  "name": "vj",
+  "description": "Indian stock market skills for Claude: shares, options, futures, sectors, FII and DII positions, filings, news, position size, risk and charges, from official NSE files.",
+  "version": "1.0.0",
+  "author": { "name": "vijayy-exe" },
+  "homepage": "https://github.com/vijayy-exe/indian-market-skills",
+  "repository": "https://github.com/vijayy-exe/indian-market-skills",
+  "keywords": ["india", "nse", "nifty", "stocks", "options", "futures", "trading"]
+}

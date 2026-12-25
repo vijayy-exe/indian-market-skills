@@ -1,0 +1,12 @@
+{
+  "name": "indian-markets",
+  "description": "Indian stock market skills for Claude",
+  "owner": { "name": "vijayy-exe" },
+  "plugins": [
+    {
+      "name": "vj",
+      "source": "./",
+      "description": "Shares, options, futures, sectors, FII and DII positions, filings, news, position size, risk and charges for Indian markets, from official NSE files."
+    }
+  ]
+}

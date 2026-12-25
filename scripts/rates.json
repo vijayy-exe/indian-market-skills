@@ -1,0 +1,42 @@
+{
+  "checked": "2026-11",
+  "note": "Checked against broker pages in November 2026, not against a contract note. Confirm with your broker.",
+  "stt": [
+    {"segment": "EQ_DELIVERY", "side": "BOTH", "rate": "0.001", "from": "2004-10-01"},
+    {"segment": "EQ_INTRADAY", "side": "SELL", "rate": "0.00025", "from": "2013-06-01"},
+    {"segment": "FUT", "side": "SELL", "rate": "0.0002", "from": "2024-10-01", "to": "2026-03-31"},
+    {"segment": "FUT", "side": "SELL", "rate": "0.0005", "from": "2026-04-01"},
+    {"segment": "OPT", "side": "SELL", "rate": "0.001", "from": "2024-10-01", "to": "2026-03-31"},
+    {"segment": "OPT", "side": "SELL", "rate": "0.0015", "from": "2026-04-01"}
+  ],
+  "exchange": [
+    {"segment": "EQ_DELIVERY", "rate": "0.0000297", "from": "2024-10-01"},
+    {"segment": "EQ_INTRADAY", "rate": "0.0000297", "from": "2024-10-01"},
+    {"segment": "FUT", "rate": "0.0000173", "from": "2024-10-01"},
+    {"segment": "OPT", "rate": "0.0003503", "from": "2024-10-01"}
+  ],
+  "stamp_buy": [
+    {"segment": "EQ_DELIVERY", "rate": "0.00015", "from": "2020-07-01"},
+    {"segment": "EQ_INTRADAY", "rate": "0.00003", "from": "2020-07-01"},
+    {"segment": "FUT", "rate": "0.00002", "from": "2020-07-01"},
+    {"segment": "OPT", "rate": "0.00003", "from": "2020-07-01"}
+  ],
+  "sebi": "0.000001",
+  "gst": "0.18",
+  "brokers": {
+    "discount": {
+      "EQ_DELIVERY": {"flat": "0"},
+      "EQ_INTRADAY": {"pct": "0.0003", "cap": "20"},
+      "FUT": {"pct": "0.0003", "cap": "20"},
+      "OPT": {"flat": "20"},
+      "dp_sell": "15.34"
+    },
+    "none": {
+      "EQ_DELIVERY": {"flat": "0"},
+      "EQ_INTRADAY": {"flat": "0"},
+      "FUT": {"flat": "0"},
+      "OPT": {"flat": "0"},
+      "dp_sell": "0"
+    }
+  }
+}
