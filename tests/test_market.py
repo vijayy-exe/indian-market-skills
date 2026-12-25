@@ -360,6 +360,25 @@ class Answers(Case):
         self.assertIn("NIFTY (monthly)", got["Tue 2026-12-29"][0])
         self.assertEqual(got["Tue 2026-12-29"][1], "Ex-date: Reliance Industries Limited, DIVIDEND")
 
+    def test_newer_indices_are_not_counted_as_shares(self):
+        s = self.store()
+        s.load("fo", 1)
+        for name in ("NIFTYNXT50", "NIFTYFPI"):
+            s.db.execute("insert into fo select ?, d, x, k, cp, c, p, settle, spot, oi, doi, v, lot from fo where s = 'NIFTY'", (name,))
+        event = self.run_tool("calendar", "--days", 4, store=s)["data"]["days"][3]["events"][0]
+        self.assertIn("NIFTYFPI (monthly), NIFTYNXT50 (monthly)", event)
+        self.assertIn(" 1 shares", event)
+
+    def test_the_upstox_check_compares_prices_and_stays_on_its_list(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dev"))
+        import upstox_check
+        candles = [["2026-12-24T00:00:00+05:30", 0, 0, 0, 100.0, 1, 0], ["2026-12-23T00:00:00+05:30", 0, 0, 0, 5.0, 1, 0]]
+        self.assertEqual(upstox_check.compare(candles, {"2026-12-23": 100.0, "2026-12-24": 100.0, "2026-12-22": 9.0}), (2, ["2026-12-23"], 20.0))
+        self.assertEqual(upstox_check.compare([], {"2026-12-23": 1.0}), (0, [], None))
+        for path in ("/v2/order/place", "/v2/user/profile", "/v2/market/../order/place"):
+            with self.assertRaises(ValueError):
+                upstox_check.read(path)
+
     def test_old_and_repeated_filings_are_left_out(self):
         one = "<item><title>{}</title><link>https://x/IT_1_2_{}044642_WEB.xml</link><description>TYPE:Equity</description></item>"
         feed = "<rss><channel>" + one.format("New Ltd", "20122026") * 2 + one.format("Old Ltd", "02052026") + "</channel></rss>"

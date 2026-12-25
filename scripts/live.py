@@ -14,7 +14,7 @@ HOST = "https://api.upstox.com"
 PATHS = {"quotes": "/v2/market-quote/quotes", "chain": "/v2/option/chain", "contracts": "/v2/option/contract"}
 INDEX_KEYS = {
     "NIFTY": "NSE_INDEX|Nifty 50", "BANKNIFTY": "NSE_INDEX|Nifty Bank", "FINNIFTY": "NSE_INDEX|Nifty Fin Service",
-    "MIDCPNIFTY": "NSE_INDEX|NIFTY MID SELECT", "INDIAVIX": "NSE_INDEX|India VIX", "SENSEX": "BSE_INDEX|SENSEX",
+    "MIDCPNIFTY": "NSE_INDEX|NIFTY MID SELECT", "NIFTYNXT50": "NSE_INDEX|Nifty Next 50", "NIFTYFPI": "NSE_INDEX|Nifty FPI 150", "INDIAVIX": "NSE_INDEX|India VIX", "SENSEX": "BSE_INDEX|SENSEX",
 }
 
 
