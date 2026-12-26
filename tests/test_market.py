@@ -6,6 +6,7 @@ import math
 import os
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,6 +21,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import calc  # noqa: E402
 import live  # noqa: E402
 import market  # noqa: E402
+import mine  # noqa: E402
 from store import MEMBERS, NotFound, Store, Unavailable  # noqa: E402
 
 NOW = datetime(2026, 12, 24, 20, 0, tzinfo=calc.IST)
@@ -133,7 +135,7 @@ class Case(unittest.TestCase):
 
     def store(self, now=NOW, **options):
         s = Store(self.dir.name, get=self.exchange, pause=0, now=now, **options)
-        self.addCleanup(s.db.close)
+        self.addCleanup(s.close)
         return s
 
     def run_tool(self, *argv, store=None):
@@ -417,7 +419,7 @@ class Answers(Case):
         for capital, entry, stop, segment in ((200000, 1230, 1200, "EQ_DELIVERY"), (50000, 100, 99, "EQ_INTRADAY"), (900000, 100, 102, "EQ_INTRADAY"), (900000, 25000, 24900, "FUT")):
             d = self.run_tool("size", "NIFTY", "--capital", capital, "--entry", entry, "--stop", stop, "--risk-pct", 1, "--segment", segment)["data"]
             self.assertGreater(d["quantity"], 0)
-            self.assertLessEqual(d["loss_at_stop"], capital * 0.01 + 0.01)
+            self.assertLessEqual(d["loss_at_stop_charges_included"], capital * 0.01 + 0.01)
         self.assertEqual(d["quantity"] % 65, 0)
 
     def test_size_refuses_nonsense(self):
@@ -541,11 +543,171 @@ class Skills(unittest.TestCase):
 
     def test_form(self):
         rules = {p.read_text(encoding="utf-8").split("## Rules for every answer")[1] for p in self.files}
-        self.assertEqual((len(self.files), len(rules)), (18, 1))
+        self.assertEqual((len(self.files), len(rules)), (20, 1))
         for path in self.files:
             head = path.read_text(encoding="utf-8").split("---")[1]
             self.assertIn(f"name: {path.parent.name}\n", head)
             self.assertLess(len(re.search(r"description: (.+)", head).group(1)), 1000)
+
+
+class Sizing(Case):
+    def test_size_is_the_largest_that_fits_even_when_charges_exceed_the_stop(self):
+        for segment, entry, stop, capital, pct in (("EQ_DELIVERY", 1229, 1227, 500000, 1), ("EQ_DELIVERY", 1000, 970, 300000, 1), ("EQ_INTRADAY", 100, 99.95, 100000, 0.5), ("EQ_INTRADAY", 1085, 1100, 500000, 1), ("EQ_DELIVERY", 50, 49.9, 1000000, 2)):
+            d = self.run_tool("size", "TCS", "--segment", segment, "--capital", capital, "--entry", entry, "--stop", stop, "--risk-pct", pct)["data"]
+
+            def loss(n):
+                buy, sell = (entry, stop) if stop < entry else (stop, entry)
+                return abs(entry - stop) * n + float(calc.round_trip(segment, buy, sell, n, NOW.date())["total"])
+            self.assertGreater(d["quantity"], 0, segment)
+            self.assertLessEqual(loss(d["quantity"]), capital * pct / 100)
+            self.assertGreater(loss(d["quantity"] + 1), capital * pct / 100)
+
+
+class OwnRecords(Case):
+    def buy(self, *more, day="2026-12-21", price_=None):
+        cost = price_ or price("SBIN", date.fromisoformat(day))
+        return self.run_tool("trade-open", "SBIN", "--side", "buy", "--quantity", 100, "--price", cost, "--date", day, *more)
+
+    def test_holdings_are_valued_and_weighted(self):
+        self.run_tool("hold", "RELIANCE", "--quantity", 10, "--average", 900)
+        self.run_tool("hold", "TCS", "--quantity", 5, "--average", 3000)
+        out = self.run_tool("my")
+        r, t = price("RELIANCE", NOW.date()), price("TCS", NOW.date())
+        d = out["data"]
+        self.assertAlmostEqual(d["total"]["value"], 10 * r + 5 * t, 1)
+        self.assertAlmostEqual(d["total"]["profit"], 10 * r + 5 * t - 24000, 1)
+        self.assertAlmostEqual(sum(h["share_of_total_pct"] for h in d["holdings"]), 100, 1)
+        before = 10 * price("RELIANCE", previous(NOW.date())) + 5 * price("TCS", previous(NOW.date()))
+        self.assertAlmostEqual(d["total"]["change_today"], 10 * r + 5 * t - before, 1)
+        self.assertEqual(d["filings_and_dates"][0]["symbol"], "RELIANCE")
+        self.assertIn("last_day_to_buy", d["filings_and_dates"][0])
+
+    def test_a_holding_can_be_replaced_and_removed(self):
+        self.run_tool("hold", "TCS", "--quantity", 5, "--average", 3000)
+        out = self.run_tool("hold", "TCS", "--quantity", 8, "--average", 2900)
+        self.assertEqual(out["data"]["before"], {"quantity": 5, "average": 3000})
+        self.run_tool("hold", "TCS", "--remove")
+        self.assertEqual(self.run_tool("my")["status"], "error")
+        for bad in (("NIFTY", "--quantity", 1, "--average", 1), ("NOSUCH", "--quantity", 1, "--average", 1), ("TCS", "--quantity", 0, "--average", 1), ("TCS",)):
+            self.assertEqual(self.run_tool("hold", *bad)["status"], "error", bad)
+
+    def test_a_split_after_saving_is_pointed_out(self):
+        early = datetime(2026, 12, 10, 20, 0, tzinfo=calc.IST)
+        self.run_tool("hold", "SPLIT", "--quantity", 10, "--average", 2000, store=self.store(early))
+        out = self.run_tool("my")
+        self.assertTrue(any("may be out of date" in w and "2026-12-15" in w for w in out["warnings"]), out["warnings"])
+        self.run_tool("hold", "SPLIT", "--quantity", 50, "--average", 400)
+        self.assertFalse(any("out of date" in w for w in self.run_tool("my")["warnings"]))
+
+    def test_an_average_far_from_the_price_is_questioned_every_time(self):
+        self.assertIn("split", self.run_tool("hold", "TCS", "--quantity", 1, "--average", 90)["warnings"][0])
+        self.assertTrue(any("do not present its profit" in w for w in self.run_tool("my")["warnings"]))
+        self.run_tool("stock", "SPLIT")  # brings in the sessions around the split
+        found = self.run_tool("hold", "SPLIT", "--quantity", 1, "--average", 9000)["warnings"][0]
+        self.assertIn("before a split", found)
+        self.assertIn("1 share into 5", found)
+
+    def test_watchlist(self):
+        self.assertEqual(self.run_tool("watch", "TCS,INFY")["data"]["watchlist"], ["INFY", "TCS"])
+        self.assertEqual(self.run_tool("watch", "INFY", "--remove")["data"]["watchlist"], ["TCS"])
+        self.assertAlmostEqual(self.run_tool("my")["data"]["watchlist"][0]["change_today_pct"], (price("TCS", NOW.date()) / price("TCS", previous(NOW.date())) - 1) * 100, 1)
+
+    def test_a_trade_closed_at_once_costs_what_the_charges_command_says(self):
+        self.buy("--stop", 500, "--why", "x")
+        cost, out_at = price("SBIN", date(2026, 12, 21)), price("SBIN", date(2026, 12, 23))
+        done = self.run_tool("trade-close", 1, "--price", out_at, "--date", "2026-12-23")["data"]["saved"]
+        both = calc.round_trip("EQ_DELIVERY", cost, out_at, 100, date(2026, 12, 21), date(2026, 12, 23))
+        self.assertAlmostEqual(done["charges"], float(both["total"]), 1)
+        self.assertAlmostEqual(done["net"], (out_at - cost) * 100 - float(both["total"]), 1)
+        self.assertEqual((done["open_quantity"], done["days_held"]), (0, 2))
+
+    def test_part_exits_add_up(self):
+        self.buy()
+        at = price("SBIN", date(2026, 12, 23))
+        self.assertEqual(self.run_tool("trade-close", 1, "--price", at, "--quantity", 40, "--date", "2026-12-23")["data"]["saved"]["open_quantity"], 60)
+        self.assertEqual(self.run_tool("trade-close", 1, "--price", at, "--quantity", 61, "--date", "2026-12-23")["status"], "error")
+        self.assertEqual(self.run_tool("trade-close", 1, "--price", at, "--date", "2026-12-23")["data"]["saved"]["open_quantity"], 0)
+        self.assertEqual(self.run_tool("trade-close", 1, "--price", at)["status"], "error")
+
+    def test_a_short_gains_when_the_price_falls(self):
+        t = {"side": "SELL", "day": "2026-12-23", "segment": "FUT", "broker": "discount", "price": 100.0, "quantity": 50, "stop": 104.0}
+        r = mine.result(t, [{"quantity": 50, "price": 106.0, "day": "2026-12-24"}])
+        self.assertEqual((r["gross"], r["planned_loss"], r["lost_beyond_stop"]), (-300, 200, 100))
+        self.assertEqual(mine.result(t, [{"quantity": 50, "price": 90.0, "day": "2026-12-24"}])["gross"], 500)
+
+    def test_impossible_trades_are_refused_or_questioned(self):
+        for more in (("--stop", 9999), ("--target", 1), ("--expiry", "2026-12-29"), ("--segment", "OPT")):
+            self.assertEqual(self.buy(*more)["status"], "error", more)
+        self.assertEqual(self.run_tool("trade-open", "SBIN", "--side", "sell", "--quantity", 1, "--price", 800)["status"], "error")
+        self.assertEqual(self.buy(day="2026-12-28", price_=800)["status"], "error")
+        self.assertEqual(self.run_tool("journal")["status"], "error")
+        self.assertIn("does not fit that day", self.buy(price_=500)["message"])
+        self.assertIn("weekend", self.buy(day="2026-12-20", price_=800)["message"])
+        self.assertEqual(self.run_tool("journal")["status"], "error")
+        self.assertEqual(self.buy("--sure", price_=500)["data"]["saved"]["price"], 500)
+        self.assertIn("does not fit", self.run_tool("trade-close", 1, "--price", 5)["message"])
+
+    def test_option_trades_need_whole_lots_and_a_contract(self):
+        def sell(n, *more):
+            return self.run_tool("trade-open", "NIFTY", "--segment", "OPT", "--side", "sell", "--quantity", n, "--price", 60, "--stop", 90, *more)
+        contract = ("--strike", 25500, "--type", "CE", "--expiry", "2026-12-29")
+        self.assertEqual(sell(65)["status"], "error")
+        self.assertIn("One lot of NIFTY is 65", sell(60, *contract)["message"])
+        self.assertEqual(sell(65, *contract)["data"]["saved"]["what"], "NIFTY 25500 CE 2026-12-29")
+        row = self.run_tool("my")["data"]["open_trades"][0]
+        self.assertAlmostEqual(row["open_profit_before_charges"], (60 - row["close"]) * 65, 0)
+
+    def test_a_touched_stop_is_a_question_not_an_exit(self):
+        low = price("SBIN", NOW.date()) * 0.995
+        self.buy("--stop", round(low, 2), "--sure", price_=low + 5)
+        out = self.run_tool("my")
+        self.assertTrue(any("Ask the user whether they are out" in w for w in out["warnings"]), out["warnings"])
+        self.assertEqual(out["data"]["open_trades"][0]["open_quantity"], 100)
+
+    def test_a_void_trade_is_kept_but_not_counted(self):
+        self.buy()
+        self.run_tool("trade-void", 1, "--why", "typed twice")
+        self.assertEqual(self.run_tool("journal")["status"], "error")
+        with contextlib.closing(mine.open_file()) as db:
+            self.assertEqual(db.execute("select count(*) from trades").fetchone()[0], 1)
+        self.buy()
+        self.assertEqual(self.run_tool("journal")["data"]["voided"], 1)
+
+    def test_the_review_counts_habits(self):
+        d = date(2026, 12, 23)
+        cost = price("SBIN", date(2026, 12, 21))
+        for n, (more, at) in enumerate((((), cost + 20), (("--stop", cost - 5, "--why", "dip", "--setup", "Dip"), cost - 9), (("--target", cost + 50), cost + 0.5)), 1):
+            self.buy(*more)
+            self.run_tool("trade-close", n, "--price", round(at, 2), "--date", d, "--lesson", f"lesson {n}", "--sure")
+        out = self.run_tool("journal")
+        d = out["data"]
+        self.assertEqual((d["totals"]["trades"], d["totals"]["won"], d["totals"]["lost"]), (3, 1, 2))
+        self.assertEqual(d["habits"]["trades_lost_only_because_of_charges"], 1)
+        self.assertEqual((d["habits"]["trades_without_a_stop"], d["habits"]["exits_worse_than_the_stop"], d["habits"]["lost_beyond_stops"]), (2, 1, 400))
+        self.assertEqual(set(d["by_setup"]), {"dip", "none given"})
+        self.assertIn("too few to judge", out["warnings"][0])
+        self.assertEqual(len(d["lessons"]), 3)
+
+    def test_likely_range_matches_published_values(self):
+        low, high = mine.likely_range(5, 10)  # Wilson interval for 5 of 10
+        self.assertAlmostEqual(low, 23.66, 2)
+        self.assertAlmostEqual(high, 76.34, 2)
+        self.assertEqual(mine.likely_range(0, 1)[0], 0)
+
+    @unittest.skipIf(os.name == "nt", "Windows has no owner-only file mode")
+    def test_the_file_is_private_and_not_in_the_cache(self):
+        self.run_tool("watch", "TCS")
+        self.assertEqual((Path(self.dir.name) / "mine.db").stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("INDIAN_MARKETS_HOME", (ROOT / "scripts" / "mine.py").read_text())
+
+
+class SkillSource(unittest.TestCase):
+    def test_skill_files_match_the_script_that_writes_them(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run([sys.executable, str(ROOT / "dev" / "build_skills.py"), d], check=True, stdout=subprocess.DEVNULL)
+            made = {p.parent.name: p.read_text(encoding="utf-8") for p in Path(d).glob("*/SKILL.md")}
+        kept = {p.parent.name: p.read_text(encoding="utf-8") for p in ROOT.glob("skills/*/SKILL.md")}
+        self.assertEqual(made, kept)
 
 
 if __name__ == "__main__":

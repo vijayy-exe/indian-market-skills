@@ -51,6 +51,7 @@ New access for apps that serve other people is on hold, so a clear written answe
 | `risk` | Slightly weaker | Surveillance and ban checks become "unknown, check your broker" |
 | `news` | Mixed | Company news from Upstox. Market-wide news from web search |
 | `futures`, `sectors` | About the same | New source only |
+| `portfolio`, `journal` | About the same | Your records stay; prices come from Upstox |
 | `size`, `costs`, `ask` | Same | |
 | `setup` | Changes | Connecting becomes the first step |
 
@@ -76,8 +77,8 @@ Each step ends with something that can be checked.
    *Done when* prices for 20 shares match our earlier checked figures, splits included.
 3. **Commands.** Move each command to the new source. The calculations don't change, so their tests stay.
    *Done when* indicators, charges and option figures still match the earlier comparison.
-4. **Skills.** Update all 18, including what to say when data isn't available or no account is connected.
-   *Done when* the 35 test questions are asked again and every answer is read.
+4. **Skills.** Update all 20, including what to say when data isn't available or no account is connected.
+   *Done when* the 105 questions (`dev/ask.py`) are asked again and every answer is read.
 5. **Live session.** Test during market hours against the Upstox app.
    *Done when* prices, times and option chains agree on a normal day and on an expiry day.
 6. **Release checks.** Clean installs on Mac, Linux and Windows, a secret scan, a new README, and a test that fails if an NSE address appears in the code.

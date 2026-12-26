@@ -7,7 +7,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-12192B" alt="MIT licence"></a>
 </p>
 
-Ask Claude about Indian markets in plain words. Eighteen skills cover shares, options, futures, sectors, FII and DII positions, news, position size, risk and charges.
+Ask Claude about Indian markets in plain words. Twenty skills cover shares, options, futures, sectors, FII and DII positions, news, position size, risk, charges, your own holdings and a trade journal.
 
 A small Python tool does the arithmetic and Claude explains the result, so prices and calculations aren't guessed. Every answer says how old its prices are.
 
@@ -22,6 +22,8 @@ A small Python tool does the arithmetic and Claude explains the result, so price
 - *I hold 500 Reliance shares. How do I protect them until January?*
 - *By when do I have to buy Indian Oil to get the dividend?*
 - *Have 20-day breakouts in Nifty 50 shares worked over the last year?*
+- *I have 100 Reliance at 1,200 and 40 TCS at 2,600. How did I do today?*
+- *Log this: bought 100 SBI at 1,080, stop 1,060, it was a breakout.* Later: *What mistakes do I repeat?*
 
 ### What you get back
 
@@ -48,7 +50,8 @@ You need [Claude Code](https://claude.com/claude-code), in the terminal or the d
 
 Then ask a question, or call a skill by name, such as `/vj:stock Reliance`. No account or API key is needed.
 
-- Claude asks before it first uses the `vj-market` command. Choose "always allow" to stop it asking again.
+- If you type a skill's name, its commands run without asking. If Claude picks the skill itself, it may ask before it first uses `vj-market`. Choose "always allow" to stop it asking again.
+- The plugin adds a short note (about 240 words) to the start of each Claude Code session, listing which skill answers what. Without it Claude often answered from memory and got lot sizes and charges wrong. The note does nothing else, and you can read it in [hooks/when-to-use.txt](hooks/when-to-use.txt).
 - The first question about a share takes about five minutes, while a year of history downloads. Later answers are much quicker.
 - The skills run in Claude Code. The regular chat at claude.ai can't run the tool.
 
@@ -72,6 +75,8 @@ Then ask a question, or call a skill by name, such as `/vj:stock Reliance`. No a
 | **Before a trade** | `/vj:size` | How many shares or lots for my risk? |
 | | `/vj:risk` | What could go wrong? |
 | | `/vj:costs` | Charges, tax and what is left |
+| **Your own** | `/vj:portfolio` | How did my shares do? Watchlist, ex-dates |
+| | `/vj:journal` | Log a trade, review my trades and habits |
 | **Help** | `/vj:ask` | Anything else about Indian markets |
 | | `/vj:setup` | Check the install, connect live prices |
 
@@ -86,6 +91,12 @@ Then ask a question, or call a skill by name, such as `/vj:stock Reliance`. No a
 | Live prices and option chains | Only if you connect Upstox |
 
 **Live prices are experimental.** They need your own Upstox Analytics Token, and they have not yet been tried against a real feed. Run `/vj:setup live` to connect. The token goes into your own terminal, never into the chat.
+
+## Your holdings and trades
+
+You type them in; nothing is read from a broker. They stay in one private file on your computer, `~/.config/indian-markets/mine.db`, which clearing the downloads doesn't touch. When you ask about them, Claude reads them to answer, so they pass through Anthropic like the rest of your chat.
+
+The journal records your stop and your reason, works out each trade after charges, and shows what a broker's statement doesn't: whether you kept to your stops, how much charges took, and whether you have enough trades to judge a method at all. It refuses a price the share never traded at that day unless you confirm it. A wrong entry is marked void, not deleted.
 
 ## Limits
 
@@ -113,6 +124,6 @@ This is for research and learning. It is not investment advice, and the author i
 python3 -m unittest discover tests
 ```
 
-The tests use made-up prices and no network, and run on macOS, Linux and Windows. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+The tests use made-up prices and no network, and run on macOS, Linux and Windows. A separate set of 105 questions checks what Claude actually answers. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 
 [MIT licence](LICENSE) for the code and skills. It does not cover the market data.

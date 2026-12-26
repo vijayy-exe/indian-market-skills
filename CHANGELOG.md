@@ -1,5 +1,13 @@
 # Changes
 
+## 1.2.0
+- New: `/vj:portfolio` for your holdings and watchlist, and `/vj:journal` for logging and reviewing trades.
+- Claude now opens the right skill for sums and rules. Before, it often answered from memory, for example with Nifty's old lot size of 75. A short note at the start of each session fixes this.
+- Fixed: position size came out as zero, or too small, when the stop was so close that charges cost more than the stop itself.
+- The loss at the stop is now named as including charges, so they are not counted twice.
+- Questions wanting a yes or no on buying or on where a price will go now get the points on each side instead.
+- 105 questions with known answers, and a script that asks them.
+
 ## 1.1.1
 - Nifty Next 50 and Nifty FPI 150 are treated as indices, not shares, so their options are no longer said to settle in shares.
 

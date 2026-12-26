@@ -115,6 +115,12 @@ class Store:
         self.deadline, self.last = time.monotonic() + budget, 0.0
         self.waiting: list = []  # what a further run would still fetch
         self.unpublished: list = []
+        self.own = None  # the user's records, if a command opened them
+
+    def close(self):
+        self.db.close()
+        if self.own:
+            self.own.close()
 
     # ------------------------------------------------------------ downloading
 

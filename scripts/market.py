@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import calc  # noqa: E402
 import live as broker  # noqa: E402
+import mine  # noqa: E402
 from store import HOST, MEMBERS, NotFound, Store, Unavailable, number, rows  # noqa: E402
 
 BENCHMARK = "Nifty 50"
@@ -726,23 +727,28 @@ def plan(a, store):
     symbol, on = symbol_of(a.symbol), store.now.date()
     lot = lot_size(a, store, symbol)
     each, budget = abs(a.entry - a.stop) * lot, a.capital * a.risk_pct / 100
-    blocks = int(budget / each + 1e-9)
+    most = int(budget / each + 1e-9)
 
     def cost(exit_at, n):
         buy, sell = (a.entry, exit_at) if long else (exit_at, a.entry)
         return calc.round_trip(a.segment, buy, sell, n, on, broker=a.broker)
 
-    # Charges count towards the risk, so take blocks off until the whole loss fits.
-    while blocks and each * blocks + float(cost(a.stop, blocks * lot)["total"]) > budget:
-        blocks -= max(1, int((each * blocks + float(cost(a.stop, blocks * lot)["total"]) - budget) / each))
-    n = max(blocks, 0) * lot
+    # Charges count towards the risk, so find the largest number of blocks whose whole loss fits.
+    blocks = 0
+    while blocks < most:
+        middle = (blocks + most + 1) // 2
+        if each * middle + float(cost(a.stop, middle * lot)["total"]) <= budget:
+            blocks = middle
+        else:
+            most = middle - 1
+    n = blocks * lot
     out = {"symbol": symbol, "segment": a.segment, "direction": "long" if long else "short", "entry": a.entry, "stop": a.stop, "target": a.target, "risk_budget": budget, "quantity": n, "lot_size": lot if lot > 1 or a.segment in ("FUT", "OPT") else None, "lots": n // lot if a.segment in ("FUT", "OPT") else None}
     if not n:
         out["smallest_possible_risk"] = each + float(cost(a.stop, lot)["total"])
         return out
     charges = cost(a.stop, n)
     loss = each * n / lot + float(charges["total"])
-    out.update(position_value=a.entry * n, position_pct_of_capital=a.entry * n / a.capital * 100, loss_at_stop=loss, loss_pct_of_capital=loss / a.capital * 100, charges_if_stopped=money(charges))
+    out.update(position_value=a.entry * n, position_pct_of_capital=a.entry * n / a.capital * 100, loss_at_stop_charges_included=loss, loss_pct_of_capital=loss / a.capital * 100, charges_if_stopped=money(charges))
     out["break_even_move_pct"] = float(cost(a.entry, n)["total"]) / (a.entry * n) * 100
     if a.target:
         gain = abs(a.target - a.entry) * n - float(cost(a.target, n)["total"])
@@ -1125,6 +1131,347 @@ def sync(a, store):
     return status(a, store)
 
 
+# ---------------------------------------------------------------- the user's own records
+
+OWN = ["your records on this computer"]
+
+
+def records(store):
+    """The user's own file, opened once and closed with the store."""
+    store.own = store.own or mine.open_file()
+    return store.own
+
+
+def known_share(store, symbol):
+    symbol = symbol_of(symbol)
+    if symbol in broker.INDEX_KEYS:
+        raise Problem(f"{symbol} is an index, not a share. Its futures and options belong in the journal.")
+    store.load("shares", 1, None)
+    if not store.table("select 1 from shares where s = ? and d = ?", (symbol, store.last_day("shares") or "")):
+        raise Problem(f"{symbol} did not trade on NSE in the latest session. Use the `find` command to look up its symbol.")
+    return symbol
+
+
+def odd_average(store, symbol, close, average):
+    if not 0.2 < close / average < 5:
+        found = [n for n in bars_for(store, symbol, store.last_day("shares"), 130)[1] if "split or bonus" in n]
+        if found:
+            return [f"The saved average of {average:g} for {symbol} looks like a price from before a split. {found[0]} Ask the user for the quantity and average their broker shows now. Until then, do not present its profit or the total as right."]
+        return [f"The latest close of {symbol} is {close:g}, far from the saved average of {average:g}. Ask the user to check it, or whether the share has split since they bought it. Until then, do not present its profit or the total as right."]
+    return []
+
+
+def check_slip(store, symbol, segment, price, on, sure):
+    """Refuse a price or date the exchange's own files say was not possible, unless the user has confirmed it."""
+    if sure:
+        return
+    again = "Nothing was saved. Ask the user to check; if they are sure, run it again with --sure."
+    if on.weekday() > 4:
+        raise Problem(f"{on:%a %Y-%m-%d} is a weekend, when the market is normally closed. {again}")
+    if segment.startswith("EQ"):
+        store.load("shares", 1, on)
+        found = store.table("select h, l from shares where s = ? and d = ?", (symbol, on.isoformat()))
+        if found and not found[0]["l"] * 0.999 <= price <= found[0]["h"] * 1.001:
+            raise Problem(f"{symbol} traded between {found[0]['l']:g} and {found[0]['h']:g} on NSE on {on}, so {price:g} does not fit that day. {again}")
+
+
+def hold(a, store):
+    """Save, change or remove one holding."""
+    db, symbol = records(store), symbol_of(a.symbol)
+    before = db.execute("select quantity, average from holdings where s = ?", (symbol,)).fetchone()
+    if a.remove:
+        if not before:
+            raise Problem(f"{symbol} is not in the saved holdings")
+        with db:
+            db.execute("delete from holdings where s = ?", (symbol,))
+    else:
+        if not a.quantity or a.quantity < 0 or not a.average or a.average < 0:
+            raise Problem("give the quantity and the average price, both above zero, or --remove")
+        symbol = known_share(store, symbol)
+        with db:
+            db.execute("insert or replace into holdings values(?, ?, ?, ?)", (symbol, a.quantity, a.average, store.now.date().isoformat()))
+    warnings = []
+    if not a.remove:
+        close = store.table("select c from shares where s = ? and d = ?", (symbol, store.last_day("shares")))[0]["c"]
+        warnings = odd_average(store, symbol, close, a.average)
+    return {"symbol": symbol, "before": dict(before) if before else None, "now": None if a.remove else {"quantity": a.quantity, "average": a.average}}, OWN, store.now.date().isoformat(), warnings, []
+
+
+def watch(a, store):
+    """Add to or take from the watchlist."""
+    db, today = records(store), store.now.date().isoformat()
+    symbols = [symbol_of(x) for x in a.symbols.split(",") if x.strip()]
+    if not a.remove:
+        symbols = [known_share(store, s) for s in symbols]
+    with db:
+        for s in symbols:
+            db.execute("delete from watch where s = ?" if a.remove else "insert or ignore into watch values(?, ?)", (s,) if a.remove else (s, today))
+    return {"watchlist": [r["s"] for r in db.execute("select s from watch order by s")]}, OWN, today, [], []
+
+
+def sessions_since(store, day):
+    """Enough sessions to look for splits since a date, without downloading years of files."""
+    return min(max((store.now.date() - date.fromisoformat(day)).days * 5 // 7 + 3, 6), 130)
+
+
+def splits_since(store, symbol, day):
+    """Notes about any split or other large gap after `day`, which would make a saved quantity and price out of date."""
+    _, notes = bars_for(store, symbol, store.last_day("shares"), sessions_since(store, day))
+    return [n for n in notes if (re.search(r"on (\d{4}-\d\d-\d\d)", n) or [0, "9999"])[1] > day]
+
+
+def my(a, store):
+    """The user's holdings, watchlist and open trades against the latest session."""
+    db = records(store)
+    held = [dict(r) for r in db.execute("select * from holdings order by s")]
+    watched = [r["s"] for r in db.execute("select s from watch order by s")]
+    trades = [(t, r) for t, r in journal_of(db) if r["open_quantity"]]
+    if not held and not watched and not trades:
+        raise Problem("nothing is saved yet. Ask the user for their shares (symbol, quantity, average price) and save them with `hold`, or with `watch` for shares they only follow.")
+    since = [h["as_of"] for h in held] + [t["day"] for t, _ in trades]
+    store.load("shares", max([sessions_since(store, d) for d in since] or [6]), None)
+    store.load("indices", 1, None)
+    day, warnings = store.last_day("shares"), []
+    if not day:
+        raise Problem("no session could be downloaded")
+    prices = {r["s"]: r for r in store.table("select * from shares where d = ?", (day,))}
+    sector = {s: i for s, _, i in store.members("nifty500")}
+
+    def moved(s):
+        """Close and change on the day. A split makes the raw change meaningless, so it is measured on adjusted prices."""
+        bars, _ = bars_for(store, s, day, 6)
+        if s not in prices or not bars or bars[-1]["d"] != day:
+            return None, None, None
+        before = bars[-2]["c"] if len(bars) > 1 else None
+        return bars[-1]["c"], before, change(bars[-1]["c"], bars[-6]["c"]) if len(bars) > 5 else None
+
+    data = {"holdings": [], "watchlist": [], "open_trades": []}
+    for h in held:
+        close, before, week = moved(h["s"])
+        if close is None:
+            warnings.append(f"{h['s']} did not trade on {day}, so it is left out of the totals.")
+            continue
+        for note in splits_since(store, h["s"], h["as_of"]):
+            warnings.append(f"The saved quantity and average for {h['s']} may be out of date: {note}")
+        warnings += odd_average(store, h["s"], close, h["average"])
+        cost, value = h["quantity"] * h["average"], h["quantity"] * close
+        data["holdings"].append({
+            "symbol": h["s"], "quantity": h["quantity"], "average": h["average"], "close": close, "value": value, "profit": value - cost, "profit_pct": change(value, cost),
+            "change_today_pct": change(close, before), "change_today": h["quantity"] * (close - before) if before else None, "change_5_sessions_pct": week, "sector": sector.get(h["s"]),
+        })
+    total = sum(h["value"] for h in data["holdings"])
+    if total:
+        cost, today = sum(h["quantity"] * h["average"] for h in data["holdings"]), sum(h["change_today"] or 0 for h in data["holdings"])
+        groups = {}
+        for h in data["holdings"]:
+            h["share_of_total_pct"] = h["value"] / total * 100
+            groups[h["sector"] or "not known"] = groups.get(h["sector"] or "not known", 0) + h["share_of_total_pct"]
+        data["holdings"].sort(key=lambda h: -h["value"])
+        data["total"] = {"value": total, "cost": cost, "profit": total - cost, "profit_pct": change(total, cost), "change_today": today, "change_today_pct": today / (total - today) * 100}
+        data["by_sector_pct"] = dict(sorted(groups.items(), key=lambda x: -x[1]))
+    nifty = store.table("select pct from indices where s = ? and d = ?", (BENCHMARK, day))
+    data["nifty50_today_pct"] = nifty[0]["pct"] if nifty else None
+    for s in watched:
+        close, before, week = moved(s)
+        data["watchlist"].append({"symbol": s, "close": close, "change_today_pct": change(close, before), "change_5_sessions_pct": week, **({} if close else {"note": f"did not trade on {day}"})})
+    for t, r in trades:
+        data["open_trades"].append(open_trade(store, t, r, day, warnings))
+    names = {h["s"] for h in held} | set(watched) | {t["s"] for t, _ in trades if t["segment"].startswith("EQ")}
+    due = []
+    for kind in ("corporate_actions", "board_meetings", "results"):
+        for f in filings_of(store, kind):
+            who = next((s for s in names if same_company(store, s, f["company"])), None)
+            if who and not f.get("already_passed"):
+                due.append({"symbol": who, **f})
+    data["filings_and_dates"] = due[:20]
+    return data, OWN + ["NSE daily shares file"], day, warnings, [
+        "Profit is before charges, tax and dividends.",
+        "Quantities and averages are what the user entered. Nothing is read from a broker account.",
+        "NSE's filing feeds hold only the newest items, so an empty list does not mean nothing is due.",
+    ]
+
+
+# ---------------------------------------------------------------- journal
+
+def journal_of(db):
+    """[(trade, result)] for every trade that is not void, oldest first."""
+    exits = {}
+    for x in db.execute("select * from exits order by day, id"):
+        exits.setdefault(x["trade"], []).append(dict(x))
+    return [(dict(t), mine.result(t, exits.get(t["id"], []))) for t in db.execute("select * from trades where id not in (select trade from voided) order by day, id")]
+
+
+def label(t):
+    extra = f" {t['strike']:g} {t['kind']}" if t["kind"] else ""
+    return t["s"] + extra + (f" {t['expiry']}" if t["expiry"] else "")
+
+
+def shown(t, r):
+    keep = {k: t[k] for k in ("id", "segment", "side", "quantity", "price", "day", "stop", "target", "setup", "why") if t[k] is not None}
+    return {"what": label(t), **keep, **r}
+
+
+def open_trade(store, t, r, day, warnings):
+    """An open trade against the latest close. It never decides that a stop or target was filled."""
+    sign, out = 1 if t["side"] == "BUY" else -1, shown(t, r)
+    bar = None
+    if t["segment"].startswith("EQ"):
+        found = store.table("select h, l, c from shares where s = ? and d = ?", (t["s"], day))
+        bar = found[0] if found else None
+        for note in splits_since(store, t["s"], t["day"]):
+            warnings.append(f"Trade {t['id']} may need correcting: {note}")
+        if t["segment"] == "EQ_INTRADAY" and t["day"] < store.now.date().isoformat():
+            warnings.append(f"Trade {t['id']} ({label(t)}) is marked intraday but has no exit. Ask the user what it was closed at.")
+    else:
+        store.load("fo", 1, None)
+        found = store.table("select c from fo where s = ? and d = ? and x = ? and k = ? and cp = ?", (t["s"], store.last_day("fo") or "", t["expiry"], t["strike"] or 0.0, t["kind"] or ""))
+        bar = found[0] if found else None
+        if t["expiry"] < store.now.date().isoformat():
+            warnings.append(f"Trade {t['id']} ({label(t)}) has expired but has no exit. Ask the user what it was settled at.")
+    if bar:
+        out["close"] = bar["c"]
+        out["open_profit_before_charges"] = sign * (bar["c"] - t["price"]) * r["open_quantity"]
+        if t["stop"] is not None:
+            out["room_to_stop_pct"] = sign * (bar["c"] - t["stop"]) / bar["c"] * 100
+            if (bar["c"] - t["stop"]) * sign <= 0:
+                warnings.append(f"Trade {t['id']} ({label(t)}) closed beyond its stop of {t['stop']:g}. Ask the user whether they are out.")
+            elif "l" in bar and t["day"] <= day and (bar["l"] <= t["stop"] if sign > 0 else bar["h"] >= t["stop"]):
+                warnings.append(f"Trade {t['id']} ({label(t)}) touched its stop of {t['stop']:g} during the {day} session. Ask the user whether they are out.")
+    return out
+
+
+def trade_open(a, store):
+    """Log a trade the user says they have made."""
+    today = store.now.date()
+    on, symbol, side = a.date or today, symbol_of(a.symbol), a.side.upper()
+    if min(a.quantity, a.price) <= 0:
+        raise Problem("quantity and price must be above zero")
+    if on > today:
+        raise Problem("the trade date is in the future")
+    sign = 1 if side == "BUY" else -1
+    if a.stop is not None and sign * (a.price - a.stop) <= 0:
+        raise Problem("the stop is on the wrong side of the price")
+    if a.target is not None and sign * (a.target - a.price) <= 0:
+        raise Problem("the target is on the wrong side of the price")
+    contract, warnings = a.segment in ("FUT", "OPT"), []
+    if a.segment == "EQ_DELIVERY" and sign < 0:
+        raise Problem("shares cannot be sold short overnight in the cash market. If this closes a trade, use trade-close; if it was a same-day short, use --segment EQ_INTRADAY.")
+    if contract:
+        if not a.expiry or (a.segment == "OPT" and (not a.strike or not a.type)):
+            raise Problem("a future needs --expiry; an option needs --strike, --type and --expiry")
+        store.load("fo", 1, None)
+        lot = store.table("select lot from fo where s = ? and x = ? limit 1", (symbol, a.expiry.isoformat()))
+        if lot and lot[0]["lot"] and a.quantity % lot[0]["lot"]:
+            raise Problem(f"quantity is in units, not lots. One lot of {symbol} is {lot[0]['lot']}, so {a.quantity} is not a whole number of lots.")
+        if not lot:
+            warnings.append(f"No {symbol} contract with expiry {a.expiry} is in the latest file, so the lot size and expiry were not checked.")
+    elif a.expiry or a.strike or a.type:
+        raise Problem("--strike, --type and --expiry are for --segment OPT or FUT")
+    else:
+        symbol = known_share(store, symbol)
+    calc.charges(a.segment, side, a.price, a.quantity, on, a.broker)  # refuses a date with no stored rates
+    check_slip(store, symbol, a.segment, a.price, on, a.sure)
+    if a.stop is None:
+        warnings.append("No stop is saved, so this trade cannot be measured against a planned loss.")
+    if not a.why:
+        warnings.append("No reason is saved. Ask the user once why they took it; the review is much more useful with it.")
+    db = records(store)
+    with db:
+        n = db.execute("insert into trades(s, segment, side, quantity, price, day, stop, target, setup, why, strike, kind, expiry, broker, logged) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+            symbol, a.segment, side, a.quantity, a.price, on.isoformat(), a.stop, a.target, a.setup and a.setup.strip().lower(), a.why, a.strike, a.type, a.expiry and a.expiry.isoformat(), a.broker, store.now.isoformat(timespec="seconds"))).lastrowid
+    found = next((t, r) for t, r in journal_of(db) if t["id"] == n)
+    out = shown(*found)
+    if a.stop is not None:
+        out["loss_at_stop_before_charges"] = abs(a.price - a.stop) * a.quantity
+    return {"saved": out}, OWN, on.isoformat(), warnings, ["This only records what the user said. No order was placed."]
+
+
+def one_trade(db, n):
+    found = next(((t, r) for t, r in journal_of(db) if t["id"] == n), None)
+    if not found:
+        raise Problem(f"there is no trade {n}, or it is void. Use `journal` to see the numbers.")
+    return found
+
+
+def trade_close(a, store):
+    """Log an exit, whole or part."""
+    db = records(store)
+    t, r = one_trade(db, a.id)
+    on, n = a.date or store.now.date(), a.quantity or r["open_quantity"]
+    if not r["open_quantity"]:
+        raise Problem(f"trade {a.id} is already closed. If that was a mistake, void it and log it again.")
+    if n < 0 or n > r["open_quantity"]:
+        raise Problem(f"only {r['open_quantity']} are open in trade {a.id}")
+    if a.price < 0 or (a.price == 0 and t["segment"] != "OPT"):
+        raise Problem("the exit price must be above zero")
+    if not date.fromisoformat(t["day"]) <= on <= store.now.date():
+        raise Problem(f"the exit date must be from {t['day']} to today")
+    if t["segment"] == "EQ_INTRADAY" and on.isoformat() != t["day"]:
+        raise Problem("an intraday trade closes on the day it opened. If it was held overnight, void it and log it again as EQ_DELIVERY.")
+    check_slip(store, t["s"], t["segment"], a.price, on, a.sure)
+    with db:
+        db.execute("insert into exits(trade, quantity, price, day, why, lesson, logged) values(?,?,?,?,?,?,?)", (a.id, n, a.price, on.isoformat(), a.why, a.lesson, store.now.isoformat(timespec="seconds")))
+    t, r = one_trade(db, a.id)
+    warnings = []
+    if r.get("lost_beyond_stop"):
+        warnings.append(f"The exit was worse than the planned stop, which cost {r['lost_beyond_stop']:.2f} more than planned before charges.")
+    return {"saved": shown(t, r)}, OWN, on.isoformat(), warnings, JOURNAL_LIMITS
+
+
+def trade_void(a, store):
+    """Mark a trade as logged by mistake. It stays in the file."""
+    db = records(store)
+    t, r = one_trade(db, a.id)
+    if not a.why.strip():
+        raise Problem("say why, so the record makes sense later")
+    with db:
+        db.execute("insert into voided values(?, ?, ?)", (a.id, a.why, store.now.isoformat(timespec="seconds")))
+    return {"voided": shown(t, r), "why": a.why}, OWN, store.now.date().isoformat(), [], ["The trade is kept in the file but no longer counted."]
+
+
+JOURNAL_LIMITS = [
+    "Charges are worked out for a typical discount broker unless --broker was given. A contract note is the final word. Tax is not included.",
+    "Options held to expiry are taxed differently from options sold before it, so charges on those can be off.",
+]
+
+
+def journal(a, store):
+    """Every trade, and what the finished ones say."""
+    db = records(store)
+    trades = [(t, r) for t, r in journal_of(db) if (not a.symbol or t["s"] == symbol_of(a.symbol)) and (not a.since or t["day"] >= a.since.isoformat())]
+    if not trades:
+        raise Problem("no trades are logged" + (" for that choice" if a.symbol or a.since else " yet. Log one with `trade-open` when the user tells you about it."))
+    done, still = [(t, r) for t, r in trades if not r["open_quantity"]], [(t, r) for t, r in trades if r["open_quantity"]]
+    void = db.execute("select count(*) from voided").fetchone()[0]
+    lessons = [dict(x) for x in db.execute("select trade, day, why, lesson from exits where lesson is not null and trade not in (select trade from voided) order by day desc, id desc limit 10")]
+    data, warnings = {"open": [shown(t, r) for t, r in still], "closed": [shown(t, r) for t, r in done][-a.limit:], "voided": void, "lessons": lessons}, []
+    if done:
+        data["totals"] = mine.summary(done)
+        n, won = len(done), data["totals"]["won"]
+        low, high = mine.likely_range(won, n)
+        data["totals"]["real_win_rate_is_probably_between_pct"] = [low, high]
+        if n < mine.ENOUGH:
+            warnings.append(f"Only {n} finished trade{'s' if n > 1 else ''}. That is too few to judge a method: the real win rate could be anywhere from {low:.0f}% to {high:.0f}%.")
+        groups = {"by_setup": lambda t: t["setup"] or "none given", "by_segment": lambda t: t["segment"], "by_side": lambda t: t["side"]}
+        for name, key in groups.items():
+            data[name] = {k: {x: s[x] for x in ("trades", "win_rate_pct", "net")} for k in sorted({key(t) for t, _ in done}) for s in [mine.summary([d for d in done if key(d[0]) == k])]}
+        stopped = [r for _, r in done if "planned_loss" in r]
+        won_days, lost_days = ([r["days_held"] for _, r in done if (r["net"] > 0) == side] for side in (True, False))
+        gross = sum(r["gross"] for _, r in done)
+        data["habits"] = {
+            "trades_without_a_stop": n - len(stopped), "trades_without_a_reason": sum(not t["why"] for t, _ in done),
+            "exits_worse_than_the_stop": sum(r["lost_beyond_stop"] > 0 for r in stopped), "lost_beyond_stops": sum(r["lost_beyond_stop"] for r in stopped),
+            "winners_closed_before_target": sum(r["net"] > 0 and t["target"] is not None and r["gross"] < abs(t["target"] - t["price"]) * r["closed_quantity"] * 0.999 for t, r in done),
+            "average_days_held_winners": calc.fmean(won_days) if won_days else None, "average_days_held_losers": calc.fmean(lost_days) if lost_days else None,
+            "charges_as_pct_of_gross_profit": data["totals"]["charges"] / gross * 100 if gross > 0 else None,
+            "trades_lost_only_because_of_charges": sum(r["gross"] > 0 >= r["net"] for _, r in done),
+        }
+        multiples = [r["times_planned_risk"] for r in stopped if r["times_planned_risk"] is not None]
+        if multiples:
+            data["habits"]["average_result_in_times_planned_risk"] = calc.fmean(multiples)
+    return data, OWN, max([r.get("last_exit", t["day"]) for t, r in trades]), warnings, JOURNAL_LIMITS + ["Past results do not show what the next trades will do."]
+
+
 # ---------------------------------------------------------------- command line
 
 def day(text):
@@ -1137,7 +1484,7 @@ def parser():
     sub = p.add_subparsers(dest="command", required=True)
 
     def command(run, text, *flags):
-        c = sub.add_parser(run.__name__, help=text)
+        c = sub.add_parser(run.__name__.replace("_", "-"), help=text)
         c.set_defaults(run=run)
         for names, options in flags:
             c.add_argument(*names, **options)
@@ -1168,6 +1515,19 @@ def parser():
     command(costs, "every charge on a buy and a sell", segment, flag("--buy", type=float, required=True), flag("--sell", type=float, required=True), flag("--quantity", type=int, required=True), when, flag("--sell-date", type=day), flag("--tax-rate", type=float, help="capital gains rate in percent, before cess; delivery only"), broker)
     command(size, "how many shares or lots fit a stated risk", *idea)
     command(risk, "check an idea for shares against common limits", *idea)
+    sure = flag("--sure", action="store_true", help="save a price or date that looks wrong, after the user has confirmed it")
+    trade = flag("id", type=int, help="the trade's number, from `journal`")
+    command(my, "your holdings, watchlist and open trades today")
+    command(hold, "save or remove one holding", flag("symbol"), flag("--quantity", type=int), flag("--average", type=float, help="average buying price"), flag("--remove", action="store_true"))
+    command(watch, "add to or take from your watchlist", flag("symbols", help="separated by commas"), flag("--remove", action="store_true"))
+    command(
+        trade_open, "log a trade you have made", flag("symbol"), flag("--side", choices=("buy", "sell"), required=True), flag("--quantity", type=int, required=True, help="units, so lots times lot size"),
+        flag("--price", type=float, required=True), flag("--date", type=day, help="YYYY-MM-DD; today if left out"), segment, flag("--stop", type=float), flag("--target", type=float), flag("--setup", help="one or two words, the same each time, such as breakout"),
+        flag("--why", help="the reason, in your words"), flag("--strike", type=float), flag("--type", choices=("CE", "PE")), flag("--expiry", type=day), sure, broker,
+    )
+    command(trade_close, "log an exit", trade, flag("--price", type=float, required=True), flag("--quantity", type=int, help="all that is open if left out"), flag("--date", type=day), flag("--why"), flag("--lesson"), sure)
+    command(trade_void, "mark a trade as logged by mistake", trade, flag("--why", required=True))
+    command(journal, "your trades and what they show", flag("--symbol"), flag("--since", type=day), flag("--limit", type=int, default=20))
     command(news, "recent market headlines", flag("--about", help="words to look for, separated by commas"), flag("--hours", type=float, default=48), flag("--limit", type=int, default=30))
     command(rates, "repo rate, T-bill and bond yields, and the rupee, from the RBI")
     command(find, "look up a symbol by company name", flag("text"))
@@ -1177,7 +1537,7 @@ def parser():
     return p
 
 
-END_OF_DAY = {"brief", "stock", "sectors", "scan", "options", "futures", "risk", "flows", "payoff", "backtest"}
+END_OF_DAY = {"brief", "stock", "sectors", "scan", "options", "futures", "risk", "flows", "payoff", "backtest", "my"}
 
 
 def answer(a, store):
@@ -1206,13 +1566,16 @@ def main(argv=None, store=None):
         sys.stdout.reconfigure(encoding="utf-8")  # Windows would otherwise fail on the rupee sign
     a = parser().parse_args(argv)
     try:
-        out = answer(a, store or Store(budget=a.budget))
+        store = store or Store(budget=a.budget)
+        out = answer(a, store)
     except (Problem, Unavailable, broker.LiveError, ValueError) as e:
         out = {"status": "error", "message": str(e), "next": "Tell the user this message. Do not fill the gap from memory."}
     except NotFound as e:
         out = {"status": "error", "message": f"NSE has no file at {e}", "next": "Tell the user this message. Do not fill the gap from memory."}
     except (sqlite3.Error, OSError) as e:
-        out = {"status": "error", "message": f"the data folder could not be used: {e}", "next": "Tell the user this message. If the file is damaged, deleting ~/.cache/indian-markets makes the tool download again."}
+        out = {"status": "error", "message": f"the data folder could not be used: {e}", "next": "Tell the user this message. If a downloaded file is damaged, deleting ~/.cache/indian-markets makes the tool download again. Never delete mine.db in ~/.config/indian-markets: it holds the user's own records."}
+    if store:
+        store.close()
     print(json.dumps(tidy(out), ensure_ascii=False, indent=1))
     return 0 if out["status"] != "error" else 1
 

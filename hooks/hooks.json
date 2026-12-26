@@ -1,0 +1,11 @@
+{
+  "description": "Tells Claude at the start of a session which vj skill answers which question. It reads nothing and runs nothing else.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear|compact",
+        "hooks": [{ "type": "command", "command": "cat \"${CLAUDE_PLUGIN_ROOT}/hooks/when-to-use.txt\"", "timeout": 10 }]
+      }
+    ]
+  }
+}

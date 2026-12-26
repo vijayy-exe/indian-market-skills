@@ -7,6 +7,12 @@
 - If you connect Upstox, it reads from three fixed addresses on `api.upstox.com`. It has no code to place, change or cancel an order.
 - Web searches are made by Claude, not by this tool.
 
+**What it adds to Claude**
+- A session note: at the start of a session, Claude Code prints `hooks/when-to-use.txt` for Claude to read. It is fixed text. It reads nothing of yours and contacts nothing.
+
+**Your holdings and trades**
+- They are kept unencrypted in `~/.config/indian-markets/mine.db`, readable only by your user account on macOS and Linux. The tool sends them nowhere. Claude sees them when it runs a command that prints them.
+
 **Your Upstox token**
 - `vj-market connect` only runs in your own terminal, so the token never enters a chat.
 - It is stored unencrypted in `~/.config/indian-markets/upstox_token`. On macOS and Linux only your user account can read that file; on Windows it has your user folder's permissions.
