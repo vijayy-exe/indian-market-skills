@@ -90,7 +90,7 @@ Then ask a question, or call a skill by name, such as `/vj:stock Reliance`. No a
 | Results, valuation, FII and DII cash figures, IPOs, holidays | From a web search, with links |
 | Live prices and option chains | Only if you connect Upstox |
 
-**Live prices are experimental.** They need your own Upstox Analytics Token, and they have not yet been tried against a real feed. Run `/vj:setup live` to connect. The token goes into your own terminal, never into the chat.
+**Live prices are experimental.** They need your own Upstox Analytics Token, and they were first tried on a real account on 29 December 2026, after market hours. They have not yet been checked during trading. Run `/vj:setup live` to connect. The token goes into your own terminal, never into the chat.
 
 ## Your holdings and trades
 

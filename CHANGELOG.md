@@ -1,5 +1,9 @@
 # Changes
 
+## 1.2.1
+- Fixed: Upstox refused every request, because the tool did not say which program was asking.
+- Fixed: a broker's option chain could be called live on a weekday holiday, and closing prices were given the time of the question. Both now use the time of the last trade.
+
 ## 1.2.0
 - New: `/vj:portfolio` for your holdings and watchlist, and `/vj:journal` for logging and reviewing trades.
 - Claude now opens the right skill for sums and rules. Before, it often answered from memory, for example with Nifty's old lot size of 75. A short note at the start of each session fixes this.

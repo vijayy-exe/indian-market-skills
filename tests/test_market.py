@@ -483,7 +483,14 @@ class Live(Case):
         now = datetime(2026, 12, 24, 11, 0, tzinfo=calc.IST)
         out = self.quote(now, 5)
         self.assertEqual((out["freshness"], out["data"]["quotes"][0]["change_pct"], out["data"]["quotes"][0]["best_offer"]), ("LIVE", 1.0, None))
-        self.assertEqual(self.quote(now, 600)["freshness"], "AS_STATED")
+        old = self.quote(now, 600)
+        self.assertEqual((old["freshness"], old["as_of"]), ("AS_STATED", "2026-12-24 10:50:00 IST"))
+
+    def test_it_says_who_is_asking(self):
+        """Upstox refuses Python's default program name."""
+        with mock.patch.dict(os.environ, {"UPSTOX_TOKEN": "x" * 30}), mock.patch("urllib.request.OpenerDirector.open", side_effect=OSError) as sent:
+            self.run_tool("live", "NIFTY")
+        self.assertEqual(sent.call_args[0][0].get_header("User-agent"), "vj-market")
 
     def test_live_option_chain(self):
         now = datetime(2026, 12, 24, 11, 0, tzinfo=calc.IST)
@@ -493,8 +500,16 @@ class Live(Case):
             c = calc.black76(cp == "CE", 25050, k, t, math.log(1.06), 0.14)
             return {"market_data": {"ltp": 1, "bid_price": c - 0.05, "ask_price": c + 0.05, "volume": 65000, "oi": 100, "prev_oi": 40}}
         chain = [{"strike_price": k, "underlying_spot_price": 25000, "call_options": side("CE", k), "put_options": side("PE", k)} for k in range(24500, 25751, 250)]
-        with mock.patch.object(live, "get", return_value=chain):
-            out = self.run_tool("options", "NIFTY", "--live", "--expiry", "2026-12-29", "--rate", 6, store=self.store(now))
+
+        def ask(now, traded):
+            quote = {"NSE_INDEX:Nifty 50": {"last_trade_time": str(int(traded.timestamp() * 1000))}}
+            with mock.patch.object(live, "get", side_effect=lambda name, **_: chain if name == "chain" else quote):
+                return self.run_tool("options", "NIFTY", "--live", "--expiry", "2026-12-29", "--rate", 6, store=self.store(now))
+        # At noon on a weekday holiday the clock says open, but the last trade was the day before.
+        shut = ask(datetime(2026, 12, 25, 12, 0, tzinfo=calc.IST), datetime(2026, 12, 24, 16, 0, tzinfo=calc.IST))
+        self.assertEqual((shut["freshness"], shut["as_of"], shut["data"]["days_left"]), ("AS_STATED", "2026-12-24 15:30 IST", 5))
+        self.assertIn("not trading now", " ".join(shut["warnings"]))
+        out = ask(now, now - timedelta(seconds=3))
         self.assertEqual(out["freshness"], "LIVE")
         self.assertAlmostEqual(out["data"]["volatility"]["at_the_money_iv_pct"], 14, places=1)
         self.assertEqual(out["data"]["chain"][0]["call"]["oi_change"], 60)

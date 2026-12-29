@@ -29,7 +29,7 @@ def read(path, **query):
     if not path.startswith(ALLOWED) or ".." in path:
         raise ValueError(f"{path} is not on the list")
     url = live.HOST + urllib.parse.quote(path, safe="/") + ("?" + urllib.parse.urlencode(query) if query else "")
-    request = urllib.request.Request(url, headers={"Accept": "application/json", "Authorization": f"Bearer {live.token()}"})
+    request = urllib.request.Request(url, headers={**live.HEADERS, "Authorization": f"Bearer {live.token()}"})
     time.sleep(0.3)
     try:
         with urllib.request.build_opener(live._NoRedirect).open(request, timeout=20) as answer:

@@ -11,6 +11,8 @@ import urllib.request
 from pathlib import Path
 
 HOST = "https://api.upstox.com"
+# Upstox turns away Python's default program name (Cloudflare error 1010), so say who is asking.
+HEADERS = {"Accept": "application/json", "User-Agent": "vj-market"}
 PATHS = {"quotes": "/v2/market-quote/quotes", "chain": "/v2/option/chain", "contracts": "/v2/option/contract"}
 INDEX_KEYS = {
     "NIFTY": "NSE_INDEX|Nifty 50", "BANKNIFTY": "NSE_INDEX|Nifty Bank", "FINNIFTY": "NSE_INDEX|Nifty Fin Service",
@@ -59,7 +61,7 @@ def get(name: str, **query):
     if not key:
         raise LiveError("no live price source is connected")
     url = f"{HOST}{PATHS[name]}?{urllib.parse.urlencode(query)}"
-    request = urllib.request.Request(url, headers={"Accept": "application/json", "Authorization": f"Bearer {key}"})
+    request = urllib.request.Request(url, headers={**HEADERS, "Authorization": f"Bearer {key}"})
     try:
         with urllib.request.build_opener(_NoRedirect).open(request, timeout=15) as answer:
             body = json.loads(answer.read())

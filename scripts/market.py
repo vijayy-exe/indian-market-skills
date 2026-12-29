@@ -582,6 +582,18 @@ def live_quotes(store, underlying, expiry, lot):
     return sorted(out, key=lambda q: (q["k"], q["cp"]))
 
 
+def last_traded(store, underlying):
+    """When the prices in a live chain are from, and whether that is now. The chain itself carries no time."""
+    key = broker.INDEX_KEYS.get(underlying) or f"NSE_EQ|{store.listing()[underlying][1]}"
+    q = next(iter(broker.get("quotes", instrument_key=key).values()), {})
+    at = broker_time(q.get("last_trade_time")) or broker_time(q.get("timestamp"))
+    if not at:
+        raise Problem("Upstox did not say when these prices are from")
+    if (store.now - at).total_seconds() < 120:
+        return store.now, True
+    return min(at, at.replace(hour=15, minute=30, second=0, microsecond=0)), False  # options stop trading at 15:30
+
+
 def options(a, store):
     u = symbol_of(a.underlying)
     store.load("fo", 1, a.date)
@@ -590,8 +602,11 @@ def options(a, store):
         raise Problem("no derivatives file could be downloaded")
     quotes, expiry = quotes_for(store, u, day, a.expiry)
     kind = expiry_kind(store, u, day, expiry)
+    at, fresh = None, False
     if a.live:
-        quotes, day = live_quotes(store, u, expiry, quotes[0]["lot"]), store.now.date().isoformat()
+        quotes = live_quotes(store, u, expiry, quotes[0]["lot"])
+        at, fresh = last_traded(store, u)
+        day = at.date().isoformat()
     spot = quotes[0]["spot"]
     data = {"underlying": u, "expiry": expiry, "expiry_weekday": f"{date.fromisoformat(expiry):%A}", "expiry_kind": kind, "days_left": (date.fromisoformat(expiry) - date.fromisoformat(day)).days, "spot": spot, "lot_size": quotes[0]["lot"], "contracts": len(quotes), "open_interest_unit": "shares, not contracts"}
     pairs = {}
@@ -609,7 +624,7 @@ def options(a, store):
         warnings.append(f"Implied volatility and Greeks are left out, because there is no interest rate: {rate_from}. Look up the 91-day T-bill yield for the date and add --rate.")
     else:
         r = yearly(a.rate)
-        forward, t, legs, atm = solve(quotes, spot, day, expiry, r, store.now if a.live else None)
+        forward, t, legs, atm = solve(quotes, spot, day, expiry, r, at)
         if forward is None:
             warnings.append("No strike traded both a call and a put, so implied volatility cannot be worked out.")
         else:
@@ -627,6 +642,10 @@ def options(a, store):
         table.setdefault(q["k"], {"strike": q["k"]})["call" if q["cp"] == "CE" else "put"] = {"price" if a.live else "close": q["c"], **book, "volume_lots": q["v"], "open_interest": q["oi"], "oi_change": q["doi"], **greeks.get((q["k"], q["cp"]), {})}
     near = sorted(sorted(table), key=lambda k: abs(k - spot))[: 2 * a.width + 1]
     data["chain"] = [table[k] for k in sorted(near)]
+    if a.live:
+        data["live"] = fresh
+        if not fresh:
+            warnings.append(f"The market is not trading now. These prices are from {at:%a %Y-%m-%d %H:%M} IST. Do not call them live.")
     if u not in broker.INDEX_KEYS and not a.date:
         try:
             when, banned = ban_list(store)
@@ -634,7 +653,7 @@ def options(a, store):
                 warnings.insert(0, f"{u} is on the F&O ban list for {when}: no new positions are allowed, only closing ones.")
         except (Unavailable, NotFound):
             warnings.append("The F&O ban list could not be checked.")
-    return data, ["Upstox, your own account" if a.live else "NSE daily derivatives file"], store.now.strftime("%Y-%m-%d %H:%M IST") if a.live else day, warnings, [
+    return data, ["Upstox, your own account" if a.live else "NSE daily derivatives file"], at.strftime("%Y-%m-%d %H:%M IST") if a.live else day, warnings, [
         "Prices are the middle of the bid and offer where both exist." if a.live else "Volatility comes from closing prices, not from bids and offers, so thinly traded strikes can mislead.",
         "Put-call ratio, max pain and open interest describe positions. None of them is shown to predict prices.",
         "Open interest is in shares, not lots.",
@@ -1065,7 +1084,7 @@ def live(a, store):
     fresh = oldest and (store.now - oldest).total_seconds() < 120
     if not fresh:
         warnings.append("The last trade is more than two minutes old, so the market is closed or this is thinly traded. Do not call it live.")
-    return {"live": bool(fresh), "quotes": out}, ["Upstox, your own account"], store.now.strftime("%Y-%m-%d %H:%M:%S IST"), warnings, ["For your own use. Broker prices must not be passed on or published."]
+    return {"live": bool(fresh), "quotes": out}, ["Upstox, your own account"], (store.now if fresh or not oldest else oldest).strftime("%Y-%m-%d %H:%M:%S IST"), warnings, ["For your own use. Broker prices must not be passed on or published."]
 
 
 def broker_time(value):
@@ -1546,7 +1565,7 @@ def answer(a, store):
     end_of_day = name in END_OF_DAY and not getattr(a, "live", False) or (name == "live" and not broker.token())
     now, minute = store.now, store.now.hour * 60 + store.now.minute
     hours = now.weekday() < 5 and 555 <= minute < 930
-    out = {"status": "ok", "asked_at_ist": now.strftime("%a %Y-%m-%d %H:%M"), "market_hours_now": hours, "next_weekdays": [f"{now + timedelta(days=n):%a %Y-%m-%d}" for n in range(1, 8) if (now + timedelta(days=n)).weekday() < 5], "as_of": as_of, "freshness": "END_OF_DAY" if end_of_day else "LIVE" if data.get("live") or getattr(a, "live", False) and hours else "AS_STATED"}
+    out = {"status": "ok", "asked_at_ist": now.strftime("%a %Y-%m-%d %H:%M"), "market_hours_now": hours, "next_weekdays": [f"{now + timedelta(days=n):%a %Y-%m-%d}" for n in range(1, 8) if (now + timedelta(days=n)).weekday() < 5], "as_of": as_of, "freshness": "END_OF_DAY" if end_of_day else "LIVE" if data.get("live") else "AS_STATED"}
     if end_of_day and not a.__dict__.get("date"):
         if (store.newest() - date.fromisoformat(as_of)).days > 5:
             out["freshness"] = "STALE"
