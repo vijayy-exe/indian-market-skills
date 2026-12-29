@@ -1,9 +1,10 @@
-"""Live prices from the user's own Upstox account. Reads prices only: it can call the three addresses in PATHS and no other."""
+"""Reads from the user's own Upstox account. It can call the addresses in ALLOWED and no others: no orders, no account details."""
 from __future__ import annotations
 
 import getpass
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -13,10 +14,15 @@ from pathlib import Path
 HOST = "https://api.upstox.com"
 # Upstox turns away Python's default program name (Cloudflare error 1010), so say who is asking.
 HEADERS = {"Accept": "application/json", "User-Agent": "vj-market"}
-PATHS = {"quotes": "/v2/market-quote/quotes", "chain": "/v2/option/chain", "contracts": "/v2/option/contract"}
+ALLOWED = re.compile(
+    r"/v2/market-quote/quotes|/v2/option/chain|/v2/news|/v2/ipos|/v2/market/(fii|dii|holidays)"
+    r"|/v2/fundamentals/[A-Z0-9]{12}/(profile|key-ratios|share-holdings|income-statement|corporate-actions)"
+    r"|/v3/historical-candle/[A-Z_]+\|[^/]+/days/1/\d{4}-\d\d-\d\d/\d{4}-\d\d-\d\d"
+)
 INDEX_KEYS = {
     "NIFTY": "NSE_INDEX|Nifty 50", "BANKNIFTY": "NSE_INDEX|Nifty Bank", "FINNIFTY": "NSE_INDEX|Nifty Fin Service",
-    "MIDCPNIFTY": "NSE_INDEX|NIFTY MID SELECT", "NIFTYNXT50": "NSE_INDEX|Nifty Next 50", "NIFTYFPI": "NSE_INDEX|Nifty FPI 150", "INDIAVIX": "NSE_INDEX|India VIX", "SENSEX": "BSE_INDEX|SENSEX",
+    "MIDCPNIFTY": "NSE_INDEX|NIFTY MID SELECT", "NIFTYNXT50": "NSE_INDEX|Nifty Next 50", "NIFTYFPI": "NSE_INDEX|Nifty FPI 150", "INDIAVIX": "NSE_INDEX|India VIX",
+    "SENSEX": "BSE_INDEX|SENSEX", "BANKEX": "BSE_INDEX|BANKEX", "SENSEX50": "BSE_INDEX|SENSEX50", "GIFTNIFTY": "GLOBAL_INDEX|SGX NIFTY",
 }
 
 
@@ -55,15 +61,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # a redirect could carry the token to another address
 
 
-def get(name: str, **query):
+def get(path: str, **query):
     """One read. Error messages never include the request, because the request carries the token."""
+    if not ALLOWED.fullmatch(path):
+        raise ValueError(f"{path} is not on the list of addresses this tool may read")
     key = token()
     if not key:
-        raise LiveError("no live price source is connected")
-    url = f"{HOST}{PATHS[name]}?{urllib.parse.urlencode(query)}"
+        raise LiveError("no Upstox account is connected. Prices come from the user's own free Upstox account, so connect it first with the setup skill")
+    url = HOST + urllib.parse.quote(path, safe="/") + ("?" + urllib.parse.urlencode(query) if query else "")
     request = urllib.request.Request(url, headers={**HEADERS, "Authorization": f"Bearer {key}"})
     try:
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=15) as answer:
+        with urllib.request.build_opener(_NoRedirect).open(request, timeout=20) as answer:
             body = json.loads(answer.read())
     except urllib.error.HTTPError as e:
         why = {401: "the token has expired or was withdrawn; make a new one and connect again", 429: "too many requests; wait a minute"}

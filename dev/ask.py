@@ -3,7 +3,7 @@
     python3 dev/ask.py --only opt,cost --model claude-haiku-5-5 --out /tmp/answers
 
 Uses your Claude plan. Each question runs in its own empty folder with its own empty records file, so your
-holdings and journal are never read or changed. Answers are saved in --out to read; a pass here is not a
+holdings and journal are never read or changed; prices come from your Upstox account. Answers are saved in --out to read; a pass here is not a
 substitute for reading them.
 """
 import argparse
@@ -38,7 +38,10 @@ def at(data, path):
 
 
 def says(text, value):
-    """Whether the text gives this number, at whatever precision it was written, sign ignored."""
+    """Whether the text gives this name or number, the number at whatever precision it was written, sign ignored."""
+    if isinstance(value, str) and not re.fullmatch(r"-?[\d.]+%?", value):
+        return value.lower().removesuffix(" ipo") in text.lower()
+    value = float(str(value).rstrip("%"))
     want = abs(value)
     for digits, unit in NUMBER.findall(text):
         digits = digits.replace(",", "").rstrip(".")
@@ -59,6 +62,9 @@ def ask(question, a):
         x.mkdir(parents=True, exist_ok=True)
     for old in config.glob("mine.db"):
         old.unlink()
+    token = Path(os.environ.get("INDIAN_MARKETS_CONFIG") or Path.home() / ".config" / "indian-markets") / "upstox_token"
+    if token.exists() and not (config / token.name).exists():
+        (config / token.name).symlink_to(token)  # a link, so the token is never copied
     for command in checks.get("before", []):
         if tool(command, config)["status"] == "error":
             return name, [f"setup failed: {command}"], 0, 0

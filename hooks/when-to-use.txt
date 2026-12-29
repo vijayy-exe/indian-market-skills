@@ -9,7 +9,7 @@ Indian markets: the vj skills are installed. If the user asks about Indian share
 - vj:live: price right now
 - vj:market: Nifty, VIX, PE, gainers and losers, the day
 - vj:sectors, vj:scan, vj:backtest: sectors; shares matching a pattern; whether a pattern worked
-- vj:flows: FII, DII, bulk deals, F&O ban
+- vj:flows: FII and DII buying and positions, bulk deals, F&O ban
 - vj:news, vj:company, vj:events: news; results and valuation; expiry, holidays, dividends, IPOs
 - vj:portfolio: shares the user owns, sold or follows
 - vj:journal: a trade the user made, or a review of their trades

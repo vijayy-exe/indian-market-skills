@@ -1,5 +1,6 @@
 """Run with: python3 -m unittest discover tests. Uses made-up prices and never touches the network."""
 import contextlib
+import gzip
 import io
 import json
 import math
@@ -22,11 +23,11 @@ import calc  # noqa: E402
 import live  # noqa: E402
 import market  # noqa: E402
 import mine  # noqa: E402
-from store import MEMBERS, NotFound, Store, Unavailable  # noqa: E402
+import store  # noqa: E402
+from store import Store, Unavailable  # noqa: E402
 
 NOW = datetime(2026, 12, 24, 20, 0, tzinfo=calc.IST)
-HOLIDAYS = {date(2026, 12, 9), date(2026, 11, 11)}
-COPIED = {date(2026, 12, 9): date(2026, 12, 8)}  # the exchange serves the day before under a holiday's name
+HOLIDAYS = {date(2026, 12, 25), date(2026, 12, 9), date(2026, 11, 11)}
 SPECIAL = {date(2026, 11, 8)}  # a Sunday session
 SPLIT_DAY = date(2026, 12, 15)
 
@@ -42,82 +43,123 @@ def previous(d):
     return d
 
 
+KEYS = {"RELIANCE": "INE002A01018", "TCS": "INE467B01029", "INFY": "INE009A01021", "ITC": "INE154A01025", "SBIN": "INE062A01020", "SPLIT": "INE000S01010", "MISSED": "INE000M01010", "BREAK": "INE000B01010", "ONLYBSE": "INE000X01010"}
+NAMES = {"RELIANCE": "RELIANCE INDUSTRIES LTD", "TCS": "TATA CONSULTANCY SERVICES LTD"}
+EXPIRIES = (NOW.date(), date(2026, 12, 29), date(2027, 1, 5))
+
+
 def price(symbol, d):
+    """Adjusted for the split, as Upstox gives it. MISSED is a split Upstox did not adjust for."""
     n = (d - date(2025, 1, 1)).days
-    p = {"RELIANCE": 1000, "TCS": 3000, "INFY": 1500, "ITC": 400, "SBIN": 800, "SPLIT": 2000, "BREAK": 100}[symbol] * (1 + 0.02 * math.sin(n / 5))
-    if symbol == "SPLIT" and d >= SPLIT_DAY:
+    p = {"RELIANCE": 1000, "TCS": 3000, "INFY": 1500, "ITC": 400, "SBIN": 800, "SPLIT": 400, "MISSED": 2000, "BREAK": 100, "ONLYBSE": 50}[symbol] * (1 + 0.02 * math.sin(n / 5))
+    if symbol == "MISSED" and d >= SPLIT_DAY:
         p /= 5
     if symbol == "BREAK" and d == NOW.date():
         p = 120
     return round(p, 2)
 
 
-class Exchange:
-    """Answers like the exchange's file server."""
+def index_level(key, d):
+    n = (d - date(2024, 1, 1)).days
+    return 1000 + {"NSE_INDEX|Nifty 50": 1, "NSE_INDEX|Nifty IT": 2, "NSE_INDEX|Nifty Bank": 0.5}.get(key, 1) * n
 
-    def __init__(self):
-        self.asked = []
-        self.rbi = False
 
-    def __call__(self, url):
+def millis(d, hour=23, minute=59):
+    return int(datetime(d.year, d.month, d.day, hour, minute, tzinfo=calc.IST).timestamp() * 1000)
+
+
+class Upstox:
+    """Answers like Upstox, with made-up prices. `now` is when the questions are asked."""
+
+    def __init__(self, now=NOW):
+        self.asked, self.now, self.rbi, self.dead = [], now, False, set()
+        self.names = {f"{x}_EQ|{isin}": s for s, isin in KEYS.items() for x in (("BSE",) if s == "ONLYBSE" else ("NSE",))}
+
+    def last_session(self):
+        d = self.now.date()
+        return d if trading(d) and self.now.hour >= 9 else previous(d)
+
+    def bar(self, key, d):
+        if key in self.names:
+            s = self.names[key]
+            c, p = price(s, d), price(s, previous(d))
+            o = c if s == "MISSED" else p
+            return [o, max(o, c) * 1.01, min(o, c) * 0.99, c, 900000 if s == "BREAK" and d == NOW.date() else 100000 + d.day * 100, 0]
+        if key.startswith("NSE_FO|F"):
+            return [25040, 25060, 25000, 25050, 100, 5850]
+        c, p = index_level(key, d), index_level(key, previous(d))
+        return [p, max(p, c), min(p, c), c, 0, 0]
+
+    def get(self, path, **query):
+        self.asked.append(path)
+        if path.startswith("/v3/historical-candle/"):
+            key, _, _, end, begin = path.removeprefix("/v3/historical-candle/").rsplit("/", 4)
+            d, out = date.fromisoformat(end), []
+            while d >= date.fromisoformat(begin):
+                if trading(d) and d < self.now.date():  # today's candle appears only the next morning
+                    out.append([f"{d}T00:00:00+05:30", *self.bar(key, d)])
+                d -= timedelta(days=1)
+            return {"candles": out}
+        if path == "/v2/market-quote/quotes":
+            out, d = {}, self.last_session()
+            for key in query["instrument_key"].split(","):
+                if key in self.dead:
+                    continue
+                o, h, l, c, v, _ = self.bar(key, d)
+                before = 25000 if key.startswith("NSE_FO") else self.bar(key, previous(d))[3]
+                at = min(datetime(d.year, d.month, d.day, 15, 59, 30, tzinfo=calc.IST), self.now - timedelta(seconds=3))
+                out[key.replace("|", ":")] = {"instrument_token": key, "last_price": c, "net_change": c - before, "last_trade_time": str(int(at.timestamp() * 1000)), "volume": v, "average_price": c, "oi": 6500.0,
+                                              "ohlc": {"open": o, "high": h, "low": l, "close": c}, "depth": {"buy": [{"price": c - 0.1}], "sell": [{"price": 0}]}, "lower_circuit_limit": round(c * 0.9, 2), "upper_circuit_limit": round(c * 1.1, 2)}
+            return out
+        if path == "/v2/option/chain":
+            x, now = date.fromisoformat(query["expiry_date"]), min(self.now, datetime(2026, 12, 24, 15, 30, tzinfo=calc.IST))
+
+            def side(price, volume=32500):
+                return {"market_data": {"ltp": price, "bid_price": price, "ask_price": price, "volume": volume, "oi": 100, "prev_oi": 40}}
+            if query["instrument_key"] == f"NSE_EQ|{KEYS['RELIANCE']}":
+                return [{"strike_price": 950, "underlying_spot_price": 1000, "put_options": side(10)}, {"strike_price": 1050, "underlying_spot_price": 1000, "call_options": side(12)}]
+            t = calc.years_left(now.date(), x, now)
+            return [{"strike_price": k, "underlying_spot_price": 25000, **{name: side(calc.black76(cp == "CE", 25050, k, t, math.log(1.06), 0.12), 0 if k == 24000 else 32500) for name, cp in (("call_options", "CE"), ("put_options", "PE"))}} for k in range(24000, 26001, 250)]
+        if path == "/v2/market/holidays":
+            return [{"date": "2026-12-25", "description": "Christmas", "closed_exchanges": ["NSE", "BSE"], "open_exchanges": []},
+                    {"date": "2027-01-01", "description": "New Year Day", "closed_exchanges": [], "open_exchanges": [{"exchange": "NSE", "start_time": millis(date(2027, 1, 1), 9, 15), "end_time": millis(date(2027, 1, 1), 15, 30)}]}]
+        if path in ("/v2/market/fii", "/v2/market/dii"):
+            row = {"buy_amount": 100.0, "sell_amount": 60.0, "total_long_contracts": 25, "total_short_contracts": 75, "total_call_long_contracts": 1, "total_call_short_contracts": 3, "total_put_long_contracts": 2, "total_put_short_contracts": 4}
+            return {k: [{**row, "time_stamp": millis(NOW.date(), 0, 0)}, {**row, "time_stamp": millis(date(2026, 12, 23), 0, 0), "total_short_contracts": 70}] for k in query["data_type"].split(",")}
+        if path == "/v2/ipos":
+            return [{"name": "Thing IPO", "status": query["status"], "issue_type": "regular", "minimum_price": 90, "maximum_price": 100, "bidding_start_date": "2026-12-28", "bidding_end_date": "2026-12-30", "issue_size": 50.0, "total_subscription": "1.5"}]
+        if path == "/v2/news":
+            return {k: [{"heading": f"{self.names[k]} news", "summary": "x", "article_link": "https://u/1", "published_time": millis(NOW.date(), 12, 0)}] for k in query["instrument_keys"].split(",")}
+        if path.endswith("/corporate-actions"):
+            isin = path.split("/")[3]
+            rows = {KEYS["RELIANCE"]: [("Dividend", "29 Dec 2026", None)], KEYS["SPLIT"]: [("Split", "15 Dec 2026", "2:10")], KEYS["TCS"]: [("Bonus", "15 Jan 2025", "1:1")]}.get(isin, [])
+            return [{"name": n, "expiry_date": d, "ratio": r, "amount": 5.0 if n == "Dividend" else 0.0, "event_details": [{"name": "Details", "value": f"{n} details"}]} for n, d, r in rows]
+        if path.endswith("/profile"):
+            return {"sector": "Things", "company_profile": "Makes things."}
+        if path.endswith("/key-ratios"):
+            return [{"name": "P/E", "company_value": "17.4", "sector_value": "17.1"}]
+        if path.endswith("/share-holdings"):
+            return [{"category": "promoters", "history": [{"value": 50.4, "period": "Sep 2026"}]}]
+        if path.endswith("/income-statement"):
+            return {"type": "consolidated", "units_in": "crore", "income_statement": [{"category": "revenue", "history": [{"value": 10.0, "period": query.get("time_period", "yearly"), "change": "+1%"}]}]}
+        raise live.LiveError(f"nothing at {path}")
+
+    def fetch(self, url):
         self.asked.append(url)
-        if "sec_bhavdata_full" in url:
-            d = datetime.strptime(url[-12:-4], "%d%m%Y").date()
-            d = COPIED.get(d, d)
-            if not trading(d):
-                raise NotFound(url)
-            out = ["SYMBOL, SERIES, DATE1, PREV_CLOSE, OPEN_PRICE, HIGH_PRICE, LOW_PRICE, LAST_PRICE, CLOSE_PRICE, AVG_PRICE, TTL_TRD_QNTY, TURNOVER_LACS, NO_OF_TRADES, DELIV_QTY, DELIV_PER"]
-            for s in ("RELIANCE", "TCS", "INFY", "ITC", "SBIN", "SPLIT", "BREAK"):
-                c, p = price(s, d), price(s, previous(d))
-                v = 900000 if s == "BREAK" and d == NOW.date() else 100000 + d.day * 100
-                o = c if s == "SPLIT" else p
-                out.append(f"{s}, EQ, {d:%d-%b-%Y}, {p}, {o}, {max(o, c) * 1.01:.2f}, {min(o, c) * 0.99:.2f}, {c}, {c}, {c}, {v}, {c * v / 1e5:.2f}, 10, {v // 2}, 50.00")
-            return "\n".join(out).encode()
-        if "ind_close_all" in url:
-            d = datetime.strptime(url[-12:-4], "%d%m%Y").date()
-            if not trading(d):
-                raise NotFound(url)
-            head = "Index Name,Index Date,Open Index Value,High Index Value,Low Index Value,Closing Index Value,Points Change,Change(%),Volume,Turnover (Rs. Cr.),P/E,P/B,Div Yield"
-            n, m = (d - date(2026, 1, 1)).days, (previous(d) - date(2026, 1, 1)).days
-            return "\n".join([head] + [f"{name},{d:%d-%m-%Y},1,1,1,{1000 + k * n},{k * (n - m)},{k * (n - m) / 10:.2f},1,1,20,3,1" for name, k in (("Nifty 50", 1), ("Nifty IT", 2), ("Nifty Bank", 0.5))]).encode()
-        if "BhavCopy_NSE_FO" in url:
-            d = datetime.strptime(re.search(r"_(\d{8})_F", url).group(1), "%Y%m%d").date()
-            if not trading(d):
-                raise NotFound(url)
-            out = ["TradDt,TckrSymb,XpryDt,StrkPric,OptnTp,ClsPric,PrvsClsgPric,SttlmPric,UndrlygPric,OpnIntrst,ChngInOpnIntrst,TtlTradgVol,NewBrdLotQty"]
-            out += [f"{d},RELIANCE,2026-12-29,{k},{cp},{c},1,0,1000,500,0,50,500" for k, cp, c in ((950, "PE", 10), (1050, "CE", 12))]
-            for x in (NOW.date(), date(2026, 12, 29), date(2027, 1, 5)):
-                t = calc.years_left(d, x)
-                out.append(f"{d},NIFTY,{x},-1,XX,25050,25000,25050,25000,6500,650,100,65")
-                for k in range(24000, 26001, 250):
-                    for cp in ("CE", "PE"):
-                        c = calc.black76(cp == "CE", 25050, k, t, math.log(1.06), 0.12)
-                        out.append(f"{d},NIFTY,{x},{k},{cp},{c:.4f},1,0,25000,{k},10,{0 if k == 24000 else 500},65")
-            return "\n".join(out).encode()
-        if "EQUITY_L" in url:
-            return b"SYMBOL,NAME OF COMPANY, SERIES, DATE OF LISTING, PAID UP VALUE, MARKET LOT, ISIN NUMBER, FACE VALUE\nRELIANCE,Reliance Industries Limited,EQ,x,1,1,INE002A01018,10\nTCS,Tata Consultancy Services Limited,EQ,x,1,1,INE467B01029,1\n"
-        if any(f in url for f in MEMBERS.values()):
-            return b"Company Name,Industry,Symbol,Series,ISIN Code\n" + b"".join(b"%s Ltd.,Things,%s,EQ,X\n" % (s, s) for s in (b"RELIANCE", b"TCS", b"SPLIT", b"BREAK"))
-        if "fo_secban" in url:
-            return b"Securities in Ban For Trade Date 28-DEC-2026:\n1,SAIL\n2,TCS\n"
-        if "sec_list" in url:
-            return b'Symbol,Series,Security Name,Band,Remarks\nRELIANCE,EQ,X,No Band,"-"\nTCS,EQ,X,5,"-"\n'
-        if "REG1_IND" in url:
-            asm = "Long_Term_Additional_Surveillance_Measure (Long Term ASM)"
-            return f"Symbol,GSM,{asm},ESM\nRELIANCE,100,100,100\nTCS,100,2,100\n".encode()
-        if "52_wk" in url:
-            return b'"Disclaimer - adjusted"\n"Effective for 24-Dec-2026"\n"SYMBOL","SERIES","Adjusted_52_Week_High","52_Week_High_Date","Adjusted_52_Week_Low","52_Week_Low_DT"\n"RELIANCE","EQ","   1611.80","05-JAN-2026","1152.20","01-JUN-2026"\n'
-        if "participant_oi" in url:
-            head = "Client Type,Future Index Long,Future Index Short,Future Stock Long,Future Stock Short       ,Option Index Call Long,Option Index Put Long,Option Index Call Short,Option Index Put Short"
-            return ('""Participant wise Open Interest""\n' + head + "\nFII,25,75,10,5,1,2,3,4\nDII,60,40,1,1,1,1,1,1\n").encode()
-        if url.endswith("bulk.csv") or url.endswith("block.csv"):
-            return b"Date,Symbol,Security Name,Client Name,Buy/Sell,Quantity Traded,Trade Price / Wght. Avg. Price\n24-DEC-2026,TCS,Tata,A FUND,BUY,100000,3000.00\n24-DEC-2026,ITC,Itc,B FUND,SELL,1000,400.00\n"
-        if "Corporate_action" in url:
-            return b"<rss><channel><item><title>Reliance Industries Limited - Ex-Date: 29-Dec-2026</title><link>https://x</link><description>SERIES:EQ |PURPOSE:DIVIDEND |BOOK CLOSURE START DATE:-</description><pubDate>24-Dec-2026 06:12:19</pubDate></item></channel></rss>"
-        if "/RSS/" in url:
-            return b"<rss><channel></channel></rss>"
+        if "instruments/exchange/" in url:
+            exchange = url.split("/")[-1].split(".")[0]
+            out = [{"segment": f"{exchange}_EQ", "instrument_type": "EQ" if exchange == "NSE" else "A", "trading_symbol": s, "name": NAMES.get(s, s + " LTD"), "isin": KEYS[s], "instrument_key": k} for k, s in self.names.items() if k.startswith(exchange)]
+            out.append({"segment": f"{exchange}_EQ", "instrument_type": "SG" if exchange == "NSE" else "F", "trading_symbol": "BOND", "name": "BOND", "isin": "X", "instrument_key": f"{exchange}_EQ|X"})
+            if exchange == "NSE":
+                for u, key, lot in (("NIFTY", live.INDEX_KEYS["NIFTY"], 65), ("NIFTYNXT50", live.INDEX_KEYS["NIFTYNXT50"], 25), *((s, f"NSE_EQ|{KEYS[s]}", 500) for s in ("RELIANCE", "TCS", "MISSED", "BREAK"))):
+                    for i, x in enumerate(EXPIRIES if u == "NIFTY" else EXPIRIES[1:2]):
+                        both = {"segment": "NSE_FO", "underlying_symbol": u, "underlying_key": key, "expiry": millis(x), "lot_size": lot, "weekly": i == 0}
+                        out += [{**both, "instrument_type": "FUT", "instrument_key": f"NSE_FO|F{u}{i}"}, {**both, "instrument_type": "CE", "instrument_key": f"NSE_FO|O{u}{i}"}]
+            return gzip.compress(json.dumps(out).encode())
         if "economictimes" in url:
             return b"<rss><channel><item><title>Reliance &amp;amp; rivals</title><link>https://e/1</link><description>&lt;b&gt;Up&lt;/b&gt;</description><pubDate>Thu, 24 Dec 2026 12:00:00 GMT</pubDate></item><item><title>Old</title><link>https://e/2</link><pubDate>Thu, 03 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>"
+        if "rbi.org.in/pressreleases" in url:
+            return b"<rss><channel><item><title>New rule</title><link>https://r/1</link><pubDate>Thu, 24 Dec 2026 12:00:00 GMT</pubDate></item><item><title>Old rule</title><link>https://r/2</link><pubDate>Thu, 01 Oct 2026 12:00:00 GMT</pubDate></item></channel></rss>"
         if url == "https://www.rbi.org.in/" and self.rbi:
             return b"<p>Policy Repo Rate</p> : 6.00% INR / 1 USD : 92.8311 (As at 1.00pm of December 24, 2026) 6.94% GS 2036 : 7.2472% # 91 day T-bills : 6.1077%* # as on December 23, 2026"
         raise Unavailable(f"{url} is down")
@@ -131,10 +173,11 @@ class Case(unittest.TestCase):
         for patch in (mock.patch.dict(os.environ, {**clean, "INDIAN_MARKETS_CONFIG": self.dir.name}, clear=True),):
             patch.start()
             self.addCleanup(patch.stop)
-        self.exchange = Exchange()
+        self.upstox = Upstox()
 
-    def store(self, now=NOW, **options):
-        s = Store(self.dir.name, get=self.exchange, pause=0, now=now, **options)
+    def store(self, now=NOW):
+        self.upstox.now = now
+        s = Store(self.dir.name, get=self.upstox.get, fetch=self.upstox.fetch, now=now)
         self.addCleanup(s.close)
         return s
 
@@ -145,69 +188,79 @@ class Case(unittest.TestCase):
         return json.loads(text.getvalue())
 
 
-class Downloads(Case):
-    def test_a_copied_file_on_a_holiday_is_not_a_session(self):
-        s = self.store()
-        s.load("shares", 20)
-        days = s.recent_days("shares", 99, "2026-12-24")
+class Prices(Case):
+    def test_sessions_leave_out_holidays_and_include_special_ones(self):
+        days = self.store().days(45)
         self.assertNotIn("2026-12-09", days)
-        self.assertIn("2026-12-08", days)
+        self.assertIn("2026-11-08", days)
+        self.assertEqual((len(days), days[-1]), (45, "2026-12-24"))
 
-    def test_a_weekend_session_is_found_from_the_next_previous_close(self):
+    def test_todays_bar_counts_only_once_the_session_is_over(self):
+        self.assertEqual(self.store(datetime(2026, 12, 24, 11, 0, tzinfo=calc.IST)).days(2)[-1], "2026-12-23")
+        self.assertEqual(self.store(datetime(2026, 12, 24, 16, 4, tzinfo=calc.IST)).days(2)[-1], "2026-12-23")
+        self.assertEqual(self.store(datetime(2026, 12, 24, 16, 5, tzinfo=calc.IST)).days(2)[-1], "2026-12-24")
+        self.assertEqual(self.store(datetime(2026, 12, 26, 12, 0, tzinfo=calc.IST)).days(2)[-1], "2026-12-24")
+
+    def test_history_is_fetched_once_a_day_and_again_the_next_morning(self):
+        def asked():
+            return sum("historical" in x and KEYS["TCS"] in x for x in self.upstox.asked)
+        self.run_tool("stock", "TCS")
+        self.run_tool("stock", "TCS", "--sessions", 260)
+        self.assertEqual(asked(), 1)
+        self.run_tool("stock", "TCS", store=self.store(datetime(2026, 12, 28, 7, 0, tzinfo=calc.IST)))
+        self.assertEqual(asked(), 2)  # the last fetch was before 8 am on the 27th
+        self.run_tool("stock", "TCS", store=self.store(datetime(2026, 12, 28, 9, 0, tzinfo=calc.IST)))
+        self.assertEqual(asked(), 3)
+
+    def test_a_longer_history_replaces_a_shorter_one(self):
         s = self.store()
-        s.load("shares", 45)
-        self.assertIn("2026-11-08", s.recent_days("shares", 99, "2026-12-24"))
+        s.load([], NOW.date() - timedelta(days=30))
+        self.assertEqual(len(s.days(1000)), 1000)
 
-    def test_nothing_is_fetched_twice(self):
-        self.store().load("shares", 10)
-        asked = len(self.exchange.asked)
-        self.store().load("shares", 10)
-        self.assertEqual(len(self.exchange.asked), asked)
+    def test_a_scan_asks_for_all_quotes_at_once(self):
+        self.run_tool("scan")
+        self.assertLessEqual(sum(x == "/v2/market-quote/quotes" for x in self.upstox.asked), 2)
 
-    def test_a_file_not_yet_published_is_asked_for_again_later(self):
-        early = datetime(2026, 12, 9, 19, 0, tzinfo=calc.IST)
-        self.store(early).load("shares", 3)
-        found = self.store(early).db.execute("select count(*) from days where d = '2026-12-09'").fetchone()[0]
-        self.assertEqual(found, 0)
+    def test_requests_are_spaced_and_capped(self):
+        s, waits = self.store(), []
+        with mock.patch("store.time.sleep", waits.append), mock.patch("store.time.monotonic", return_value=1000.0):
+            for _ in range(store.PER_MINUTE + 1):
+                s.ask("/v2/market/holidays")
+        self.assertAlmostEqual(waits[0], store.GAP)
+        self.assertEqual(waits[-1], 60)
 
-    def test_todays_file_is_not_expected_before_evening(self):
-        self.assertEqual(self.store(datetime(2026, 12, 24, 11, 0, tzinfo=calc.IST)).newest(), date(2026, 12, 23))
-
-    def test_running_out_of_time_says_partial_and_continues(self):
-        out = self.run_tool("stock", "RELIANCE", store=self.store(budget=-1))
-        self.assertEqual(out["status"], "error")
-        s = self.store()
-        s.load("shares", 30)
-        s.deadline = 0
-        out = self.run_tool("stock", "RELIANCE", "--sessions", 60, store=s)
-        self.assertEqual(out["status"], "partial")
-        self.assertIn("same command again", out["next"])
-        self.assertEqual(self.run_tool("stock", "RELIANCE", "--sessions", 60)["status"], "ok")
-
-    def test_an_unreachable_exchange_is_an_error_not_a_guess(self):
-        def down(url):
-            raise Unavailable("no network")
-        self.exchange = down
+    def test_an_unreachable_upstox_is_an_error_not_a_guess(self):
+        def down(*_, **__):
+            raise live.LiveError("no network")
+        self.upstox.get = down
         out = self.run_tool("stock", "RELIANCE")
         self.assertEqual((out["status"], "data" in out), ("error", False))
 
-    def test_a_changed_file_format_is_refused(self):
-        self.exchange = lambda url: b"A,B\n1,2\n"
-        with self.assertRaises(Unavailable):
-            self.store().load("shares", 1)
-
-    def test_only_a_few_derivative_days_are_kept(self):
+    def test_without_an_account_it_says_how_to_connect(self):
         s = self.store()
-        for back in range(8):
-            s.load("fo", 1, NOW.date() - timedelta(days=back))
-        self.assertLessEqual(s.db.execute("select count(distinct d) from fo").fetchone()[0], 5)
+        s.get = live.get
+        out = self.run_tool("live", "RELIANCE", store=s)
+        self.assertEqual(out["status"], "error")
+        self.assertIn("connect it first", out["message"])
+
+    def test_a_changed_list_is_refused(self):
+        s = self.store()
+        s.fetch = lambda url: gzip.compress(b"[]")
+        with self.assertRaises(Unavailable):
+            s.listed()
+        s.fetch = lambda url: b"<html>"
+        with self.assertRaises(Unavailable):
+            s.listed()
 
     def test_old_data_is_called_stale(self):
-        s = self.store(datetime(2026, 12, 24, 20, 0, tzinfo=calc.IST))
-        s.load("shares", 30)
-        later = self.store(datetime(2027, 1, 20, 20, 0, tzinfo=calc.IST), budget=-1)
-        out = self.run_tool("stock", "RELIANCE", "--sessions", 5, store=later)
-        self.assertEqual(out["freshness"], "STALE")
+        later = self.store(datetime(2027, 1, 20, 20, 0, tzinfo=calc.IST))
+        self.upstox.now = NOW + timedelta(days=1)
+        self.assertEqual(self.run_tool("stock", "RELIANCE", "--sessions", 5, store=later)["freshness"], "STALE")
+
+    def test_a_share_only_on_bse_is_found(self):
+        self.assertEqual(self.run_tool("stock", "ONLYBSE")["data"]["session"]["close"], price("ONLYBSE", NOW.date()))
+        self.assertEqual(self.run_tool("find", "onlybse")["data"]["matches"][0]["listed_on"], "BSE")
+        self.assertEqual(self.run_tool("find", "bond")["data"]["found"], 0)
 
 
 class Calculations(unittest.TestCase):
@@ -263,40 +316,40 @@ class Answers(Case):
         self.assertEqual((out["status"], out["as_of"], out["freshness"]), ("ok", "2026-12-24", "END_OF_DAY"))
         self.assertAlmostEqual(d["session"]["close"], price("RELIANCE", NOW.date()))
         self.assertAlmostEqual(d["session"]["change_pct"], (price("RELIANCE", NOW.date()) / price("RELIANCE", date(2026, 12, 23)) - 1) * 100, places=3)
-        self.assertEqual(d["delivery"]["latest_pct"], 50)
-        self.assertEqual(d["exchange_flags"]["year"]["high"], 1611.8)
-        self.assertEqual(d["exchange_flags"]["surveillance"], [])
+        self.assertAlmostEqual(d["todays_price_limits"]["upper"], price("RELIANCE", NOW.date()) * 1.1, 1)
+        self.assertGreaterEqual(d["year"]["high"], d["high_low_in_period"]["high"])
+        self.assertNotIn("now", d)
         self.assertEqual(len(d["recent_bars"]), 3)
 
-    def test_surveillance_and_ban_are_reported(self):
-        flags = self.run_tool("stock", "TCS", "--sessions", 30)["data"]["exchange_flags"]
-        self.assertEqual(flags["surveillance"], ["long-term additional surveillance (ASM), stage 2"])
-        self.assertEqual((flags["price_band"], flags["fo_ban"]["banned"]), ("5%", True))
-
+    def test_during_a_session_the_indicators_stop_at_the_day_before(self):
+        out = self.run_tool("stock", "BREAK", store=self.store(datetime(2026, 12, 24, 11, 0, tzinfo=calc.IST)))
+        self.assertEqual((out["as_of"], out["data"]["now"]["price"], out["data"]["now"]["live"]), ("2026-12-23", 120, True))
+        self.assertLess(out["data"]["high_low_in_period"]["high"], 110)
     def test_an_earlier_date_sees_nothing_later(self):
         out = self.run_tool("stock", "BREAK", "--sessions", 40, "--date", "2026-12-23")
         self.assertEqual(out["as_of"], "2026-12-23")
         self.assertLess(out["data"]["high_low_in_period"]["high"], 110)
 
-    def test_a_split_is_adjusted_and_reported(self):
-        out = self.run_tool("stock", "SPLIT", "--sessions", 60)
+    def test_a_split_upstox_missed_is_adjusted_and_reported(self):
+        out = self.run_tool("stock", "MISSED", "--sessions", 60)
         self.assertLess(out["data"]["high_low_in_period"]["high"], 430)
         self.assertIn("1 share into 5", " ".join(out["warnings"]))
-        self.assertAlmostEqual(self.run_tool("stock", "SPLIT", "--sessions", 60)["data"]["delivery"]["average_20d_pct"], 50)
-
+        self.assertNotIn("1 share into", " ".join(self.run_tool("stock", "SPLIT", "--sessions", 60)["warnings"]))
     def test_unknown_share(self):
         out = self.run_tool("stock", "NOPE", "--sessions", 5)
         self.assertEqual(out["status"], "error")
         self.assertIn("find", out["message"])
 
     def test_scan_finds_the_breakout_and_only_it(self):
-        out = self.run_tool("scan", "--universe", "nifty50", "--setups", "breakout")
+        out = self.run_tool("scan", "--setups", "breakout")
         self.assertEqual([m["symbol"] for m in out["data"]["matches"]], ["BREAK"])
         self.assertEqual(out["data"]["checked"], 4)
+        self.assertIn("no member list", self.run_tool("scan", "--universe", "nifty50")["message"])
+        self.assertEqual(self.run_tool("scan", "--universe", "TCS,NOPE")["data"]["skipped"][-1]["reason"], "no prices for this symbol")
 
     def test_sector_strength(self):
         d = self.run_tool("sectors", "--lookback", 10, "--momentum", 5)["data"]["sectors"]
-        self.assertEqual([r["sector"] for r in d], ["Nifty IT", "Nifty Bank"])
+        self.assertEqual((d[0]["sector"], d[-1]["sector"], len(d)), ("Nifty IT", "Nifty Bank", 16))
         self.assertGreater(d[0]["strength_vs_nifty50"], 1)
 
     def test_options_recover_the_volatility_they_were_priced_with(self):
@@ -305,31 +358,37 @@ class Answers(Case):
         self.assertEqual(d["expiry"], "2026-12-29")  # not the contract that expired at today's close
         self.assertAlmostEqual(d["volatility"]["at_the_money_iv_pct"], 12, places=1)
         self.assertEqual((d["expiry_kind"], self.run_tool("options", "nifty", "--expiry", "2026-12-24")["status"]), ("monthly", "error"))
+        self.assertEqual([x["expiry"] for x in d["volatility"]["by_expiry"]], ["2027-01-05"])
+        noon = self.run_tool("options", "nifty", "--rate", 6, store=self.store(datetime(2026, 12, 24, 12, 0, tzinfo=calc.IST)))
+        self.assertEqual((noon["data"]["expiry"], noon["freshness"]), ("2026-12-24", "LIVE"))  # still trading on its last day
         self.assertEqual(d["expiry_weekday"], "Tuesday")
         self.assertAlmostEqual(d["volatility"]["forward"], 25050, delta=0.5)
         self.assertEqual(d["volatility"]["contracts_by_status"]["NOT_TRADED"], 2)
         self.assertNotIn("volatility", self.run_tool("options", "nifty")["data"])
 
     def test_the_rbi_rate_is_used_when_none_is_given(self):
-        self.exchange.rbi = True
+        self.upstox.rbi = True
         v = self.run_tool("options", "nifty")["data"]["volatility"]
         self.assertEqual((v["interest_rate_pct"], v["interest_rate_from"]), (6.1077, "RBI, 91-day Treasury bill, as on December 23, 2026"))
         self.assertEqual(self.run_tool("options", "nifty", "--rate", 5)["data"]["volatility"]["interest_rate_from"], "given")
         d = self.run_tool("rates")["data"]
         self.assertEqual((d["repo_rate_pct"], d["rupees_per_us_dollar"], d["government_bonds"][0]["yield_pct"]), (6, 92.83, 7.2472))
-        self.assertIsNone(self.run_tool("futures", "nifty", "--date", "2026-10-01")["data"]["interest_rate_pct"])
 
     def test_futures(self):
-        d = self.run_tool("futures", "NIFTY", "--rate", 6)["data"]["contracts"]
-        self.assertEqual((d[1]["basis"], d[1]["price_and_oi"]), (50, "long build-up"))
-
+        d = self.run_tool("futures", "NIFTY", "--rate", 6)["data"]
+        c = d["contracts"][0]
+        self.assertEqual((c["change_pct"], c["open_interest"], c["oi_change"], c["price_and_oi"], c["lot_size"]), (0.2, 6500, 650, "long build-up", 65))
+        self.assertAlmostEqual(c["basis"], 25050 - d["contracts"][0]["spot"], 1)
+        self.assertEqual((d["all_expiries_together"]["oi_change"], d["all_expiries_together"]["price_and_oi"]), (1950, "long build-up"))
+        self.assertEqual(self.run_tool("futures", "INFY")["status"], "error")
+        self.assertEqual((d["contracts"][0]["expiry"], d["contracts"][-1]["expiry"], d["contracts"][-1]["finished"]), ("2026-12-29", "2026-12-24", True))
+        noon = self.run_tool("futures", "NIFTY", "--rate", 6, store=self.store(datetime(2026, 12, 24, 12, 0, tzinfo=calc.IST)))
+        self.assertEqual((noon["data"]["contracts"][0]["expiry"], noon["freshness"]), ("2026-12-24", "LIVE"))
     def test_rolling_to_the_next_month_is_not_build_up(self):
-        s = self.store()
-        s.load("fo", 1)
-        s.db.execute("update fo set doi = -5000 where cp = '' and x = '2026-12-29'")
-        d = self.run_tool("futures", "NIFTY", "--rate", 6, store=s)["data"]
-        self.assertEqual((d["contracts"][2]["price_and_oi"], d["all_expiries_together"]["price_and_oi"]), ("long build-up", "short covering"))
-
+        bar = self.upstox.bar
+        self.upstox.bar = lambda key, d: [*bar(key, d)[:5], 12000] if key == "NSE_FO|FNIFTY1" else bar(key, d)
+        d = self.run_tool("futures", "NIFTY", "--rate", 6)["data"]
+        self.assertEqual((d["contracts"][1]["price_and_oi"], d["all_expiries_together"]["price_and_oi"]), ("long build-up", "short covering"))
     def test_iron_condor(self):
         legs = ["sell 1 25250 CE @ 100", "buy 1 25500 CE @ 40", "sell 1 24750 PE @ 90", "buy 1 24500 PE @ 30"]
         d = self.run_tool("payoff", "NIFTY", *[x for leg in legs for x in ("--leg", leg)], "--rate", 6)["data"]
@@ -355,22 +414,32 @@ class Answers(Case):
         self.assertEqual(self.run_tool("costs", "--segment", "FUT", "--buy", 300, "--sell", 312, "--quantity", 500, "--tax-rate", 20)["status"], "error")
 
     def test_the_calendar_puts_events_on_the_right_day(self):
-        d = self.run_tool("calendar", "--days", 4)["data"]
-        got = {x["day"]: x["events"] for x in d["days"]}
-        self.assertEqual(list(got), ["Thu 2026-12-24", "Fri 2026-12-25", "Mon 2026-12-28", "Tue 2026-12-29"])
-        self.assertEqual(got["Mon 2026-12-28"], ["Last day to buy Reliance Industries Limited for: DIVIDEND"])
-        self.assertIn("NIFTY (monthly)", got["Tue 2026-12-29"][0])
-        self.assertEqual(got["Tue 2026-12-29"][1], "Ex-date: Reliance Industries Limited, DIVIDEND")
+        d = self.run_tool("calendar", "--days", 7, "--symbols", "RELIANCE,NOPE")
+        got = {x["day"]: x for x in d["data"]["days"]}
+        self.assertEqual(list(got)[:4], ["Thu 2026-12-24", "Fri 2026-12-25", "Mon 2026-12-28", "Tue 2026-12-29"])
+        self.assertEqual((got["Fri 2026-12-25"]["trading"], got["Fri 2026-12-25"]["events"]), (False, ["Market closed: Christmas"]))
+        self.assertEqual(got["Mon 2026-12-28"]["events"], ["Last day to buy RELIANCE, Dividend: Dividend details"])
+        self.assertEqual(got["Tue 2026-12-29"]["events"][0], "F&O expiry on NSE: NIFTY (monthly), NIFTYNXT50 (monthly), 4 shares (monthly)")
+        self.assertEqual(got["Tue 2026-12-29"]["events"][1], "Ex-date: RELIANCE, Dividend: Dividend details")
+        self.assertEqual((got["Fri 2027-01-01"]["trading"], got["Fri 2027-01-01"]["events"]), (True, ["New Year Day: shares trade 09:15 to 15:30"]))
+        self.assertIn("NOPE", " ".join(d["warnings"]))
+        self.assertEqual([(x["status"], x["times_subscribed"]) for x in d["data"]["ipos"]], [("open", 1.5), ("upcoming", None)])
+    def test_the_last_day_to_buy_skips_a_holiday(self):
+        s = self.store(datetime(2026, 12, 22, 12, 0, tzinfo=calc.IST))
+        actions = [{"name": "Dividend", "expiry_date": "28 Dec 2026", "ratio": None, "amount": 1.0, "event_details": []}]
+        get = s.get
+        s.get = lambda path, **q: actions if path.endswith("corporate-actions") else get(path, **q)
+        self.assertEqual(market.coming(s, "TCS")[0]["last_day_to_buy"], "Thu 2026-12-24")  # Friday is Christmas
 
-    def test_newer_indices_are_not_counted_as_shares(self):
+    def test_failed_dividend_lookups_are_counted_and_not_remembered(self):
+        def broken(path, **q):
+            if path.endswith("corporate-actions"):
+                raise live.LiveError("busy")
+            return self.upstox.get(path, **q)
         s = self.store()
-        s.load("fo", 1)
-        for name in ("NIFTYNXT50", "NIFTYFPI"):
-            s.db.execute("insert into fo select ?, d, x, k, cp, c, p, settle, spot, oi, doi, v, lot from fo where s = 'NIFTY'", (name,))
-        event = self.run_tool("calendar", "--days", 4, store=s)["data"]["days"][3]["events"][0]
-        self.assertIn("NIFTYFPI (monthly), NIFTYNXT50 (monthly)", event)
-        self.assertIn(" 1 shares", event)
-
+        s.get = broken
+        self.assertIn("could not be read for 4 of 4", " ".join(self.run_tool("calendar", "--symbols", "fo", store=s)["warnings"]))
+        self.assertIn("Ex-date: RELIANCE", json.dumps(self.run_tool("calendar", "--symbols", "fo")["data"]))
     def test_the_upstox_check_compares_prices_and_stays_on_its_list(self):
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dev"))
         import upstox_check
@@ -381,40 +450,29 @@ class Answers(Case):
             with self.assertRaises(ValueError):
                 upstox_check.read(path)
 
-    def test_old_and_repeated_filings_are_left_out(self):
-        one = "<item><title>{}</title><link>https://x/IT_1_2_{}044642_WEB.xml</link><description>TYPE:Equity</description></item>"
-        feed = "<rss><channel>" + one.format("New Ltd", "20122026") * 2 + one.format("Old Ltd", "02052026") + "</channel></rss>"
-        s = self.store()
-        get = s.get
-        s.get = lambda url: feed.encode() if "Insider_Trading" in url else get(url)
-        out = self.run_tool("filings", "--kind", "insider_trading", store=s)
-        self.assertEqual([(x["company"], x["published_ist"]) for x in out["data"]["items"]], [("New Ltd", "2026-12-20")])
-        self.assertIn("1 insider_trading", out["warnings"][0])
-
+    def test_old_releases_are_left_out(self):
+        out = self.run_tool("filings")
+        self.assertEqual([x["title"] for x in out["data"]["items"]], ["New rule"])
+        self.assertIn("sebi could not be read", out["warnings"][0])
+        self.assertIn("news --symbol", self.run_tool("filings", "--kind", "results")["message"])
     def test_a_feed_with_entities_is_refused(self):
         s = self.store()
-        s.get = lambda url: b'<!DOCTYPE x [<!ENTITY a "b">]><rss/>'
+        s.fetch = lambda url: b'<!DOCTYPE x [<!ENTITY a "b">]><rss/>'
         with self.assertRaises(market.Unavailable):
             market.feed(s, "https://x/feed")
 
-    def test_the_last_day_to_buy_before_an_ex_date(self):
-        today = date(2026, 12, 26)
-        tuesday, monday = market.ex_date("29-Dec-2026", today), market.ex_date("04-Jan-2027", today)
-        self.assertEqual((tuesday["ex_date"], tuesday["last_day_to_buy"][:14]), ("Tue 2026-12-29", "Mon 2026-12-28"))
-        self.assertEqual(monday["last_day_to_buy"][:14], "Fri 2027-01-01")
-        self.assertTrue(market.ex_date("24-Dec-2026", today)["already_passed"])
-        self.assertEqual(market.ex_date("soon", today), {"ex_date": "soon"})
-
+    def test_how_many_shares_one_became(self):
+        self.assertEqual([market.split_factor({"kind": k, "ratio": r}) for k, r in (("Split", "2:10"), ("Split", "1:5"), ("Bonus", "3:1"), ("Bonus", "1:2"), ("Dividend", None))], [5, 5, 4, 1.5, 1])
     def test_shares_already_held_can_be_hedged(self):
         legs = ["--leg", "hold 500 shares @ 990", "--leg", "buy 1 950 PE", "--leg", "sell 1 1050 CE"]
         d = self.run_tool("payoff", "RELIANCE", *legs)["data"]
         self.assertEqual((d["most_you_can_lose"], d["most_you_can_make"]), ((990 - 950 - 2) * 500, (1050 - 990 + 2) * 500))
         self.assertEqual(self.run_tool("payoff", "NIFTY", "--leg", "hold 5 shares")["status"], "error")
 
-    def test_the_years_range_includes_the_latest_session(self):
-        flags = market.flags_for(self.store(), "RELIANCE", "2026-12-24", {"h": 1700, "l": 1160})
-        self.assertEqual((flags["year"]["high"], flags["year"]["high_on"], flags["year"]["low"]), (1700, "24-DEC-2026", 1152.2))
-
+    def test_the_years_range_is_one_year(self):
+        bars = [{"d": d, "h": h, "l": h - 1} for d, h in (("2025-12-24", 99), ("2025-12-26", 50), ("2026-12-24", 40))]
+        year = market.year_range(bars)
+        self.assertEqual((year["high"], year["high_on"], year["low"]), (50, "2025-12-26", 39))
     def test_size_never_risks_more_than_asked(self):
         for capital, entry, stop, segment in ((200000, 1230, 1200, "EQ_DELIVERY"), (50000, 100, 99, "EQ_INTRADAY"), (900000, 100, 102, "EQ_INTRADAY"), (900000, 25000, 24900, "FUT")):
             d = self.run_tool("size", "NIFTY", "--capital", capital, "--entry", entry, "--stop", stop, "--risk-pct", 1, "--segment", segment)["data"]
@@ -431,8 +489,8 @@ class Answers(Case):
         p = price("RELIANCE", NOW.date())
         d = self.run_tool("risk", "RELIANCE", "--capital", 200000, "--entry", p, "--stop", p - 40, "--target", p + 100, "--risk-pct", 1)["data"]
         by = {c["check"]: c["result"] for c in d["checks"]}
-        self.assertEqual(by["ex-date or board meeting in NSE's feed"], "WARNING")
-        self.assertEqual(by["exchange surveillance flags"], "PASS")
+        self.assertEqual((by["dividend, split or bonus ahead"], by["entry and stop inside today's price limits"]), ("WARNING", "PASS"))
+        self.assertEqual((by["exchange surveillance flags"], by["results date"]), ("UNKNOWN", "UNKNOWN"))
         d = self.run_tool("risk", "RELIANCE", "--capital", 200000, "--entry", p * 1.5, "--stop", p, "--risk-pct", 5)["data"]
         self.assertEqual(d["verdict"], "BLOCK")
 
@@ -443,87 +501,84 @@ class Answers(Case):
 
     def test_flows(self):
         d = self.run_tool("flows")["data"]
-        self.assertEqual((d["positions"][0]["who"], d["positions"][0]["index_futures_long_share_pct"]), ("FII", 25))
+        self.assertEqual(d["shares_bought_and_sold"][-1]["fii_net_crore"], 40)
+        self.assertEqual((d["over_these_sessions"]["sessions"], d["over_these_sessions"]["dii_net_crore"]), (2, 80))
+        held = d["fii_positions"]
+        self.assertEqual((held["index_futures_long_share_pct"], held["index_futures"]["net_contracts"], held["index_futures"]["change_from_previous_session"]), (25, -50, -5))
+        self.assertEqual((held["index_calls"]["net_contracts"], held["index_puts"]["net_contracts"]), (-2, -2))
+        self.assertEqual(self.run_tool("flows", "--date", "2026-12-23")["as_of"], "2026-12-23")
         self.assertEqual(market.position(-100, -5)["in_words"], "net short, more than the session before")
         self.assertEqual(market.position(-100, 5)["in_words"], "net short, less than the session before")
         self.assertEqual(market.position(100, 5)["in_words"], "net long, more than the session before")
-        self.assertEqual(d["bulk_deals"]["largest"][0]["value_crore"], 30)
-        self.assertEqual(d["fo_ban"]["symbols"], ["SAIL", "TCS"])
-
-    def test_filings_and_news(self):
-        d = self.run_tool("filings", "--symbol", "RELIANCE")["data"]["items"]
-        self.assertEqual((d[0]["ex_date"], d[0]["detail"]), ("Tue 2026-12-29", "SERIES:EQ | PURPOSE:DIVIDEND"))
+    def test_news(self):
         out = self.run_tool("news", "--about", "reliance")
         self.assertEqual([x["title"] for x in out["data"]["items"]], ["Reliance & rivals"])
         self.assertIn("mint could not be read", out["warnings"][0])
+        both = self.run_tool("news", "--symbol", "RELIANCE")["data"]["items"]
+        self.assertEqual({x["source"] for x in both}, {"upstox", "economic_times"})
 
+    def test_company(self):
+        d = self.run_tool("company", "RELIANCE")["data"]
+        self.assertEqual((d["sector"], d["ratios"]["P/E"]["company"], d["owners_pct"]["promoters"][0]["value"]), ("Things", "17.4", 50.4))
+        self.assertEqual((d["quarterly_results"]["revenue"][0]["period"], d["yearly_results"]["revenue"][0]["period"]), ("quarterly", "yearly"))
+        self.assertEqual((d["coming_actions"][0]["last_day_to_buy"], d["past_actions"]), ("Mon 2026-12-28", []))
+        asked = len(self.upstox.asked)
+        self.run_tool("company", "RELIANCE")
+        self.assertLessEqual(len(self.upstox.asked) - asked, 1)  # only the price
     def test_find(self):
         self.assertEqual(self.run_tool("find", "tata consultancy")["data"]["matches"][0]["symbol"], "TCS")
 
     def test_brief(self):
         d = self.run_tool("brief")
-        self.assertEqual(d["as_of"], "2026-12-24")
+        self.assertEqual((d["as_of"], d["freshness"]), ("Thu 2026-12-24 15:59 IST", "AS_STATED"))
         self.assertEqual(d["next_weekdays"], ["Fri 2026-12-25", "Mon 2026-12-28", "Tue 2026-12-29", "Wed 2026-12-30", "Thu 2026-12-31"])
-        self.assertEqual(d["data"]["breadth_nifty500"]["counted"], 4)
+        self.assertEqual((d["data"]["breadth_fo_shares"]["counted"], d["data"]["largest_rises"][0]["symbol"]), (4, "BREAK"))
+        level, k = index_level, live.INDEX_KEYS["NIFTY"]
+        five = (level(k, NOW.date()) / level(k, date(2026, 12, 17)) - 1) * 100
+        self.assertAlmostEqual(d["data"]["indices"][0]["change_5_sessions_pct"], five, 3)
+        self.assertEqual({x["name"] for x in d["data"]["world"]}, set(market.WORLD))
+        open_ = self.run_tool("brief", store=self.store(datetime(2026, 12, 24, 11, 0, tzinfo=calc.IST)))
+        self.assertEqual(open_["freshness"], "LIVE")
+        self.assertAlmostEqual(open_["data"]["indices"][0]["change_5_sessions_pct"], five, 3)
+        past = self.run_tool("brief", "--date", "2026-12-23")
+        self.assertEqual((past["as_of"], past["freshness"], past["data"]["breadth_fo_shares"]["counted"]), ("2026-12-23", "END_OF_DAY", 4))
 
 
 class Live(Case):
-    def test_without_a_broker_it_gives_the_last_close_and_says_so(self):
-        out = self.run_tool("live", "RELIANCE")
-        self.assertEqual((out["freshness"], out["data"]["live"]), ("END_OF_DAY", False))
-        self.assertIn("not live", out["warnings"][0])
-
-    def quote(self, now, age):
-        at = int((now - timedelta(seconds=age)).timestamp() * 1000)
-        answer = {"NSE_EQ:RELIANCE": {"instrument_token": "NSE_EQ|INE002A01018", "last_price": 1010.0, "net_change": 10.0, "last_trade_time": str(at), "ohlc": {}, "depth": {"buy": [{"price": 1009.9}], "sell": [{"price": 0}]}}}
-        with mock.patch.dict(os.environ, {"UPSTOX_TOKEN": "x" * 30}), mock.patch.object(live, "get", return_value=answer):
-            return self.run_tool("live", "RELIANCE", store=self.store(now))
-
     def test_a_fresh_trade_is_live_and_an_old_one_is_not(self):
-        now = datetime(2026, 12, 24, 11, 0, tzinfo=calc.IST)
-        out = self.quote(now, 5)
-        self.assertEqual((out["freshness"], out["data"]["quotes"][0]["change_pct"], out["data"]["quotes"][0]["best_offer"]), ("LIVE", 1.0, None))
-        old = self.quote(now, 600)
-        self.assertEqual((old["freshness"], old["as_of"]), ("AS_STATED", "2026-12-24 10:50:00 IST"))
-
+        out = self.run_tool("live", "RELIANCE,NOPE", store=self.store(datetime(2026, 12, 24, 11, 0, tzinfo=calc.IST)))
+        q = out["data"]["quotes"][0]
+        self.assertEqual((out["freshness"], q["age_seconds"], q["best_offer"]), ("LIVE", 3, None))
+        self.assertAlmostEqual(q["change_pct"], (price("RELIANCE", NOW.date()) / price("RELIANCE", previous(NOW.date())) - 1) * 100, 3)
+        self.assertIn("NOPE", out["warnings"][0])
+        # A weekday holiday at noon: the clock says open, the last trade says otherwise.
+        shut = self.run_tool("live", "RELIANCE", store=self.store(datetime(2026, 12, 25, 12, 0, tzinfo=calc.IST)))
+        self.assertEqual((shut["freshness"], shut["as_of"]), ("AS_STATED", "Thu 2026-12-24 15:59 IST"))
+        self.assertIn("not trading now", shut["warnings"][0])
     def test_it_says_who_is_asking(self):
         """Upstox refuses Python's default program name."""
-        with mock.patch.dict(os.environ, {"UPSTOX_TOKEN": "x" * 30}), mock.patch("urllib.request.OpenerDirector.open", side_effect=OSError) as sent:
-            self.run_tool("live", "NIFTY")
+        with mock.patch.dict(os.environ, {"UPSTOX_TOKEN": "x" * 30}), mock.patch("urllib.request.OpenerDirector.open", side_effect=OSError) as sent, self.assertRaises(live.LiveError):
+            live.get("/v2/news")
         self.assertEqual(sent.call_args[0][0].get_header("User-agent"), "vj-market")
-
-    def test_live_option_chain(self):
-        now = datetime(2026, 12, 24, 11, 0, tzinfo=calc.IST)
-        t = calc.years_left(now.date(), date(2026, 12, 29), now)
-
-        def side(cp, k):
-            c = calc.black76(cp == "CE", 25050, k, t, math.log(1.06), 0.14)
-            return {"market_data": {"ltp": 1, "bid_price": c - 0.05, "ask_price": c + 0.05, "volume": 65000, "oi": 100, "prev_oi": 40}}
-        chain = [{"strike_price": k, "underlying_spot_price": 25000, "call_options": side("CE", k), "put_options": side("PE", k)} for k in range(24500, 25751, 250)]
-
-        def ask(now, traded):
-            quote = {"NSE_INDEX:Nifty 50": {"last_trade_time": str(int(traded.timestamp() * 1000))}}
-            with mock.patch.object(live, "get", side_effect=lambda name, **_: chain if name == "chain" else quote):
-                return self.run_tool("options", "NIFTY", "--live", "--expiry", "2026-12-29", "--rate", 6, store=self.store(now))
-        # At noon on a weekday holiday the clock says open, but the last trade was the day before.
-        shut = ask(datetime(2026, 12, 25, 12, 0, tzinfo=calc.IST), datetime(2026, 12, 24, 16, 0, tzinfo=calc.IST))
-        self.assertEqual((shut["freshness"], shut["as_of"], shut["data"]["days_left"]), ("AS_STATED", "2026-12-24 15:30 IST", 5))
-        self.assertIn("not trading now", " ".join(shut["warnings"]))
-        out = ask(now, now - timedelta(seconds=3))
-        self.assertEqual(out["freshness"], "LIVE")
-        self.assertAlmostEqual(out["data"]["volatility"]["at_the_money_iv_pct"], 14, places=1)
-        self.assertEqual(out["data"]["chain"][0]["call"]["oi_change"], 60)
-
+    def test_option_prices_on_a_holiday_carry_the_last_sessions_time(self):
+        out = self.run_tool("options", "NIFTY", "--rate", 6, store=self.store(datetime(2026, 12, 25, 12, 0, tzinfo=calc.IST)))
+        self.assertEqual((out["freshness"], out["as_of"], out["data"]["days_left"]), ("AS_STATED", "Thu 2026-12-24 15:30 IST", 5))
+        self.assertAlmostEqual(out["data"]["volatility"]["at_the_money_iv_pct"], 12, places=1)
     def test_it_can_only_read_prices(self):
-        self.assertEqual(set(live.PATHS.values()), {"/v2/market-quote/quotes", "/v2/option/chain", "/v2/option/contract"})
+        with mock.patch.dict(os.environ, {"UPSTOX_TOKEN": "x" * 30}), mock.patch("urllib.request.OpenerDirector.open", side_effect=AssertionError("it asked")):
+            for path in ("/v2/order/place", "/v2/user/profile", "/v2/portfolio/long-term-holdings", "/v2/market/../order/place", "/v2/news/x", "/v2/charges/brokerage", "/v3/historical-candle/NSE_EQ|X/minutes/1/2026-12-24/2026-12-24"):
+                with self.assertRaises(ValueError, msg=path):
+                    live.get(path)
         code = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "scripts").glob("*.py"))
-        self.assertIsNone(re.search(r"/order|method=|data=|place_order|portfolio|funds", code))
+        self.assertIsNone(re.search(r"/order|method=|data=|place_order|/portfolio|funds", code))
 
     def test_errors_do_not_show_the_token(self):
         secret = "SECRET" * 6
         error = urllib.error.HTTPError(f"https://x/?t={secret}", 401, secret, {}, io.BytesIO())
+        s = self.store()
+        s.get = live.get
         with mock.patch.dict(os.environ, {"UPSTOX_TOKEN": secret}), mock.patch("urllib.request.OpenerDirector.open", side_effect=error):
-            out = self.run_tool("live", "RELIANCE")
+            out = self.run_tool("live", "RELIANCE", store=s)
         self.assertEqual(out["status"], "error")
         self.assertNotIn(secret, json.dumps(out))
 
@@ -539,6 +594,11 @@ class Live(Case):
 
 class Skills(unittest.TestCase):
     files = sorted((ROOT / "skills").glob("*/SKILL.md"))
+
+    def test_nothing_is_downloaded_from_the_exchange(self):
+        """NSE's terms do not allow automated downloads."""
+        for p in (ROOT / "scripts").glob("*.py"):
+            self.assertNotRegex(p.read_text(encoding="utf-8"), r"nseindia|nsearchives|bseindia", p.name)
 
     def test_every_command_in_a_skill_works(self):
         checked = 0
@@ -594,8 +654,8 @@ class OwnRecords(Case):
         self.assertAlmostEqual(sum(h["share_of_total_pct"] for h in d["holdings"]), 100, 1)
         before = 10 * price("RELIANCE", previous(NOW.date())) + 5 * price("TCS", previous(NOW.date()))
         self.assertAlmostEqual(d["total"]["change_today"], 10 * r + 5 * t - before, 1)
-        self.assertEqual(d["filings_and_dates"][0]["symbol"], "RELIANCE")
-        self.assertIn("last_day_to_buy", d["filings_and_dates"][0])
+        self.assertEqual(d["dividends_and_splits_ahead"][0]["symbol"], "RELIANCE")
+        self.assertIn("last_day_to_buy", d["dividends_and_splits_ahead"][0])
 
     def test_a_holding_can_be_replaced_and_removed(self):
         self.run_tool("hold", "TCS", "--quantity", 5, "--average", 3000)
@@ -617,10 +677,9 @@ class OwnRecords(Case):
     def test_an_average_far_from_the_price_is_questioned_every_time(self):
         self.assertIn("split", self.run_tool("hold", "TCS", "--quantity", 1, "--average", 90)["warnings"][0])
         self.assertTrue(any("do not present its profit" in w for w in self.run_tool("my")["warnings"]))
-        self.run_tool("stock", "SPLIT")  # brings in the sessions around the split
         found = self.run_tool("hold", "SPLIT", "--quantity", 1, "--average", 9000)["warnings"][0]
         self.assertIn("before a split", found)
-        self.assertIn("1 share into 5", found)
+        self.assertIn("2:10", found)
 
     def test_watchlist(self):
         self.assertEqual(self.run_tool("watch", "TCS,INFY")["data"]["watchlist"], ["INFY", "TCS"])
@@ -662,6 +721,17 @@ class OwnRecords(Case):
         self.assertEqual(self.buy("--sure", price_=500)["data"]["saved"]["price"], 500)
         self.assertIn("does not fit", self.run_tool("trade-close", 1, "--price", 5)["message"])
 
+    def test_a_price_from_before_a_split_fits_the_day_it_was_paid(self):
+        """History is adjusted, so a slip from before the split shows five times the stored price."""
+        paid = price("SPLIT", date(2026, 12, 10)) * 5
+        trade = ("trade-open", "SPLIT", "--side", "buy", "--quantity", 1, "--date", "2026-12-10", "--price")
+        self.assertEqual(self.run_tool(*trade, paid)["status"], "ok")
+        self.assertIn("does not fit that day", self.run_tool(*trade, paid * 2)["message"])
+
+    def test_a_trade_made_during_the_session_can_be_checked(self):
+        s = self.store(datetime(2026, 12, 24, 11, 0, tzinfo=calc.IST))
+        self.assertIn("does not fit that day", self.run_tool("trade-open", "TCS", "--side", "buy", "--quantity", 1, "--price", 10, store=s)["message"])
+
     def test_option_trades_need_whole_lots_and_a_contract(self):
         def sell(n, *more):
             return self.run_tool("trade-open", "NIFTY", "--segment", "OPT", "--side", "sell", "--quantity", n, "--price", 60, "--stop", 90, *more)
@@ -670,7 +740,8 @@ class OwnRecords(Case):
         self.assertIn("One lot of NIFTY is 65", sell(60, *contract)["message"])
         self.assertEqual(sell(65, *contract)["data"]["saved"]["what"], "NIFTY 25500 CE 2026-12-29")
         row = self.run_tool("my")["data"]["open_trades"][0]
-        self.assertAlmostEqual(row["open_profit_before_charges"], (60 - row["close"]) * 65, 0)
+        self.assertEqual(row["price"], 60)
+        self.assertAlmostEqual(row["open_profit_before_charges"], (60 - row["latest_price"]) * 65, 0)
 
     def test_a_touched_stop_is_a_question_not_an_exit(self):
         low = price("SBIN", NOW.date()) * 0.995
