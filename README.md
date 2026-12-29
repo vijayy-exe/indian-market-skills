@@ -7,12 +7,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-12192B" alt="MIT licence"></a>
 </p>
 
-Ask Claude about Indian markets in plain words. Twenty skills cover shares, options, futures, sectors, FII and DII positions, news, position size, risk, charges, your own holdings and a trade journal.
+Ask Claude about Indian markets in plain words. Twenty skills cover shares, options, futures, sectors, FII and DII activity, news, position size, risk, charges, your own holdings and a trade journal.
 
 A small Python tool does the arithmetic and Claude explains the result, so prices and calculations aren't guessed. Every answer says how old its prices are.
 
 > [!IMPORTANT]
-> The tool downloads NSE's daily files to your computer. [NSE's terms of use](https://www.nseindia.com/static/nse-terms-of-use) prohibit automated data collection and copying of its content. Read [Data and permissions](#data-and-permissions) before you install.
+> Prices come from **your own Upstox account**, through a free read-only token. Nothing works on shared or bundled data. Read [Data and permissions](#data-and-permissions) before you install.
 
 ## Try asking
 
@@ -21,7 +21,7 @@ A small Python tool does the arithmetic and Claude explains the result, so price
 - *Show me the payoff of an iron condor on Nifty for this expiry.*
 - *I hold 500 Reliance shares. How do I protect them until January?*
 - *By when do I have to buy Indian Oil to get the dividend?*
-- *Have 20-day breakouts in Nifty 50 shares worked over the last year?*
+- *Have 20-day breakouts worked over the last year?*
 - *I have 100 Reliance at 1,200 and 40 TCS at 2,600. How did I do today?*
 - *Log this: bought 100 SBI at 1,080, stop 1,060, it was a breakout.* Later: *What mistakes do I repeat?*
 
@@ -48,11 +48,12 @@ You need [Claude Code](https://claude.com/claude-code), in the terminal or the d
 /plugin install vj@indian-markets
 ```
 
-Then ask a question, or call a skill by name, such as `/vj:stock Reliance`. No account or API key is needed.
+Then ask a question, or call a skill by name, such as `/vj:stock Reliance`.
+
+**Then connect Upstox once.** Type `/vj:setup` and follow it: you make an Analytics Token on Upstox's developer page and paste it into your own terminal, never into the chat. The token can read prices and can't trade. Charges, position size, interest rates and headlines work without it.
 
 - If you type a skill's name, its commands run without asking. If Claude picks the skill itself, it may ask before it first uses `vj-market`. Choose "always allow" to stop it asking again.
-- The plugin adds a short note (about 240 words) to the start of each Claude Code session, listing which skill answers what. Without it Claude often answered from memory and got lot sizes and charges wrong. The note does nothing else, and you can read it in [hooks/when-to-use.txt](hooks/when-to-use.txt).
-- The first question about a share takes about five minutes, while a year of history downloads. Later answers are much quicker.
+- The plugin adds a short note (about 290 words) to the start of each Claude Code session, listing which skill answers what. Without it Claude often answered from memory and got lot sizes and charges wrong. The note does nothing else, and you can read it in [hooks/when-to-use.txt](hooks/when-to-use.txt).
 - The skills run in Claude Code. The regular chat at claude.ai can't run the tool.
 
 ## The skills
@@ -61,12 +62,12 @@ Then ask a question, or call a skill by name, such as `/vj:stock Reliance`. No a
 |---|---|---|
 | **Market** | `/vj:market` | How is the market, and why did it move? |
 | | `/vj:sectors` | Which sectors lead and lag? |
-| | `/vj:flows` | What are FIIs and DIIs doing? Bulk deals, F&O ban |
+| | `/vj:flows` | What are FIIs and DIIs buying and selling? |
 | | `/vj:news` | What is the news on this company? |
-| | `/vj:events` | Dividends, expiries, results, RBI dates, holidays |
+| | `/vj:events` | Holidays, expiries, dividends, IPOs, RBI dates |
 | | `/vj:live` | What is the price now? |
-| **Shares** | `/vj:stock` | Trend, levels, delivery, surveillance |
-| | `/vj:company` | Results, valuation, peers |
+| **Shares** | `/vj:stock` | Price, trend, levels, the year's range |
+| | `/vj:company` | Results, ratios, owners, peers |
 | | `/vj:scan` | Which shares are breaking out? |
 | | `/vj:backtest` | Has that pattern worked before? |
 | **F&O** | `/vj:options` | Option chain, IV, Greeks, open interest |
@@ -78,19 +79,23 @@ Then ask a question, or call a skill by name, such as `/vj:stock Reliance`. No a
 | **Your own** | `/vj:portfolio` | How did my shares do? Watchlist, ex-dates |
 | | `/vj:journal` | Log a trade, review my trades and habits |
 | **Help** | `/vj:ask` | Anything else about Indian markets |
-| | `/vj:setup` | Check the install, connect live prices |
+| | `/vj:setup` | Connect Upstox, check the install |
 
 ## How fresh is it?
 
-| Data | Updated |
-|---|---|
-| Prices, options, futures, delivery, positions, deals | After each session, in the evening |
-| Exchange filings, SEBI, RBI, headlines | Usually within minutes |
-| Repo rate, bond yields, the rupee | Daily, from the RBI |
-| Results, valuation, FII and DII cash figures, IPOs, holidays | From a web search, with links |
-| Live prices and option chains | Only if you connect Upstox |
+| Data | From | Updated |
+|---|---|---|
+| Prices now, option chains, futures, GIFT Nifty, world indices | Upstox | Live during trading; otherwise the last trade, with its time |
+| Averages, RSI, patterns, sectors, backtests | Upstox | After each session, from about 4 pm |
+| FII and DII buying, FII positions | Upstox | In the evening |
+| Results, ratios, owners, dividends, splits, IPOs, holidays | Upstox | As companies and exchanges report |
+| SEBI and RBI releases, headlines | SEBI, RBI, Economic Times, Mint, Upstox | Usually within minutes |
+| Repo rate, bond yields, the rupee | RBI | Daily |
+| Delivery percentage, bulk deals, F&O ban, surveillance, results dates, Nifty PE | Web search, with links | Varies |
 
-**Live prices are experimental.** They need your own Upstox Analytics Token, and they were first tried on a real account on 29 December 2026, after market hours. They have not yet been checked during trading. Run `/vj:setup live` to connect. The token goes into your own terminal, never into the chat.
+**Prices during trading are not fully checked yet.** Everything was tested on a real account on 29 December 2026, after market hours.
+
+A year of history for one share is one request, so a first answer takes about a second. Scanning about 220 shares takes under ten seconds the first time each day and well under a second after that.
 
 ## Your holdings and trades
 
@@ -104,17 +109,19 @@ The journal records your stop and your reason, works out each trade after charge
 - It won't tell you to buy or sell, or predict a price.
 - It leaves missing data missing, and says so.
 - Web answers can be wrong. IPO dates in particular differ between sites, so check them before acting.
-- It has no intraday history, margin figures, Sensex or Bankex options, or prices for shares listed only on BSE.
-- Dividends and small bonus issues are not adjusted for in past prices. Large splits are, with a note.
+- It has no intraday history or margin figures, and no option prices for past dates.
+- Scans cover shares with futures and options, or a list you give. There is no list of Nifty 50 members.
+- A backtest uses today's shares, which makes past results look better than they were.
+- Past prices are adjusted for splits and bonuses, not for dividends.
 - Charge rates were checked on broker pages in November 2026. Your contract note is the final word.
 
 ## Data and permissions
 
-**NSE.** The terms of use on its website, read on 26 December 2026, prohibit "any systematic or automated data collection activities" and copying or storing its content. This project has no permission or licence from NSE. If you use the download, whether you may is between you and NSE; [NSE Data & Analytics](https://www.nseindia.com/static/market-data/nse-data-policy) licenses its data.
+**Upstox.** Its [API policy](https://upstox.com/developer/api-documentation/api-usage-policy/) allows private use and storing the data on your own computer, and forbids giving the data to others. Claude reads the figures to answer you, so they pass through Anthropic. The policy doesn't mention this, and Upstox has not been asked. Keep the answers for yourself.
 
-**Upstox.** Its [API policy](https://upstox.com/developer/api-documentation/api-usage-policy/) allows private use and forbids sharing the data with others.
+**NSE and BSE.** The tool downloads nothing from the exchanges. Versions before 2.0 did, and NSE's terms prohibit that.
 
-**This repo** contains no market data. Downloads stay on your computer, in `~/.cache/indian-markets` (about 100 MB for a year). See [SECURITY.md](SECURITY.md) for every address the tool contacts.
+**This repo** contains no market data. Downloads stay on your computer, in `~/.cache/indian-markets` (about 20 to 40 MB). See [SECURITY.md](SECURITY.md) for every address the tool contacts.
 
 This is for research and learning. It is not investment advice, and the author is not a SEBI-registered adviser. The project is not connected with or endorsed by NSE, SEBI, RBI, Upstox or Anthropic.
 
@@ -124,6 +131,6 @@ This is for research and learning. It is not investment advice, and the author i
 python3 -m unittest discover tests
 ```
 
-The tests use made-up prices and no network, and run on macOS, Linux and Windows. A separate set of 105 questions checks what Claude actually answers. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+The tests use made-up prices and no network, and run on macOS, Linux and Windows. A separate set of 111 questions checks what Claude actually answers. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 
 [MIT licence](LICENSE) for the code and skills. It does not cover the market data.

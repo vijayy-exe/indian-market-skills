@@ -6,7 +6,7 @@
     {
       "name": "vj",
       "source": "./",
-      "description": "Shares, options, futures, sectors, FII and DII positions, filings, news, position size, risk and charges for Indian markets, from official NSE files."
+      "description": "Shares, options, futures, sectors, FII and DII activity, company results, news, position size, risk and charges for Indian markets, using your own Upstox account."
     }
   ]
 }

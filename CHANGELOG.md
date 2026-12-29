@@ -1,5 +1,16 @@
 # Changes
 
+## 2.0.0
+Prices now come from your own Upstox account. The tool no longer downloads anything from NSE, whose terms prohibit it. **You must connect Upstox once: run `/vj:setup`.**
+- Much faster: a share's year of history is one request, so a first answer takes about a second instead of five minutes.
+- New: prices now in every answer about a share, the market, options, futures and your holdings; GIFT Nifty and world indices; Sensex and Bankex options; shares listed only on BSE.
+- New: company results, ratios, owners, dividends and splits (`vj-market company`), FII and DII buying in rupees, official holidays, IPOs, volatility by expiry, and backtests over up to ten years.
+- Past prices are adjusted for every split and bonus, not only large ones.
+- Gone from the tool, now looked up on the web when asked: delivery percentage, bulk and block deals, F&O ban list, surveillance lists, broker and retail positions, exchange filings, Nifty PE and index member lists. Options and futures no longer cover past dates.
+- Fixed: an open trade's buying price was replaced by the latest price in `my`.
+- A question that asks for one figure now gets a short answer, not a full report.
+- Fixed: a holding bought before both a bonus and a split was warned about only one of them.
+
 ## 1.2.1
 - Fixed: Upstox refused every request, because the tool did not say which program was asking.
 - Fixed: a broker's option chain could be called live on a weekday holiday, and closing prices were given the time of the question. Both now use the time of the last trade.

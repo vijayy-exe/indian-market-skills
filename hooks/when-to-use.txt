@@ -1,8 +1,8 @@
-Indian markets: the vj skills are installed. If the user asks about Indian shares, indices, futures, options, trading charges or tax, position size, market dates, or RBI and rupee rates, or about shares they own or trades they made, open the matching skill with the Skill tool BEFORE answering, even for one number or a sum you could do yourself. Lot sizes, charges, rates and rules have changed, so remembered ones are wrong. This does not apply to any other work.
+Indian markets: the vj skills are installed. If the user asks about Indian shares, indices, futures, options, trading charges or tax, position size, market dates, or RBI and rupee rates, or about shares they own or trades they made, open the matching skill with the Skill tool BEFORE answering, even for one number or a sum you could do yourself. Lot sizes, charges, rates and rules have changed, so remembered ones are wrong. If a token or password is pasted, never repeat it, not even in a skill's arguments. This does not apply to any other work.
 - vj:strategy: any named option legs; maximum profit or loss, break-even, hedge
 - vj:costs: a buy and a sell price; profit, charges, STT, tax
 - vj:size: how many shares or lots; capital with an entry and a stop
-- vj:risk: is this trade or stop sensible; thinking of buying at a price
+- vj:risk: "check this: buy X at 1092 stop 1070"; is this trade or stop okay; thinking of buying at a price
 - vj:futures: lot size, premium, build-up
 - vj:options: PCR, max pain, IV, Greeks, OI by strike
 - vj:stock: one share's price, trend, levels, "should I buy"
@@ -11,6 +11,6 @@ Indian markets: the vj skills are installed. If the user asks about Indian share
 - vj:sectors, vj:scan, vj:backtest: sectors; shares matching a pattern; whether a pattern worked
 - vj:flows: FII and DII buying and positions, bulk deals, F&O ban
 - vj:news, vj:company, vj:events: news; results and valuation; expiry, holidays, dividends, IPOs
-- vj:portfolio: shares the user owns, sold or follows
-- vj:journal: a trade the user made, or a review of their trades
-- vj:ask: anything else, including repo rate, dollar-rupee rate, rules, and acting on a tip or inside information
+- vj:portfolio: shares the user has or follows ("I have 100 X at 1200", "I sold all my X")
+- vj:journal: "I bought X at 1000", "I sold it at 1040", "review my trades"
+- vj:ask: anything else, including repo rate, dollar-rupee rate, rules, and acting on a tip or inside information (SEBI's 2015 insider trading regulations)

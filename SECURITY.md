@@ -3,8 +3,9 @@
 **Reporting a problem:** use "Report a vulnerability" on this repo's Security tab, not a public issue. Leave tokens and account details out of the report.
 
 **What the tool can reach**
-- It downloads from `nsearchives.nseindia.com`, `sebi.gov.in`, `rbi.org.in`, `economictimes.indiatimes.com` and `livemint.com`. Nothing about you or your question is sent to them.
-- If you connect Upstox, it reads from three fixed addresses on `api.upstox.com`. It has no code to place, change or cancel an order.
+- With your token, it reads prices, options, company data, news, IPOs and holidays from `api.upstox.com`. A fixed list in `scripts/live.py` sets which addresses it may read; orders, funds, holdings and your profile are not on it. Upstox sees which shares you look up.
+- Without your token, it downloads the list of symbols from `assets.upstox.com`, and releases, rates and headlines from `sebi.gov.in`, `rbi.org.in`, `economictimes.indiatimes.com` and `livemint.com`. Nothing about you or your question is sent to them.
+- It has no code to place, change or cancel an order.
 - Web searches are made by Claude, not by this tool.
 
 **What it adds to Claude**

@@ -325,6 +325,7 @@ class Answers(Case):
         out = self.run_tool("stock", "BREAK", store=self.store(datetime(2026, 12, 24, 11, 0, tzinfo=calc.IST)))
         self.assertEqual((out["as_of"], out["data"]["now"]["price"], out["data"]["now"]["live"]), ("2026-12-23", 120, True))
         self.assertLess(out["data"]["high_low_in_period"]["high"], 110)
+
     def test_an_earlier_date_sees_nothing_later(self):
         out = self.run_tool("stock", "BREAK", "--sessions", 40, "--date", "2026-12-23")
         self.assertEqual(out["as_of"], "2026-12-23")
@@ -335,6 +336,7 @@ class Answers(Case):
         self.assertLess(out["data"]["high_low_in_period"]["high"], 430)
         self.assertIn("1 share into 5", " ".join(out["warnings"]))
         self.assertNotIn("1 share into", " ".join(self.run_tool("stock", "SPLIT", "--sessions", 60)["warnings"]))
+
     def test_unknown_share(self):
         out = self.run_tool("stock", "NOPE", "--sessions", 5)
         self.assertEqual(out["status"], "error")
@@ -384,11 +386,13 @@ class Answers(Case):
         self.assertEqual((d["contracts"][0]["expiry"], d["contracts"][-1]["expiry"], d["contracts"][-1]["finished"]), ("2026-12-29", "2026-12-24", True))
         noon = self.run_tool("futures", "NIFTY", "--rate", 6, store=self.store(datetime(2026, 12, 24, 12, 0, tzinfo=calc.IST)))
         self.assertEqual((noon["data"]["contracts"][0]["expiry"], noon["freshness"]), ("2026-12-24", "LIVE"))
+
     def test_rolling_to_the_next_month_is_not_build_up(self):
         bar = self.upstox.bar
         self.upstox.bar = lambda key, d: [*bar(key, d)[:5], 12000] if key == "NSE_FO|FNIFTY1" else bar(key, d)
         d = self.run_tool("futures", "NIFTY", "--rate", 6)["data"]
         self.assertEqual((d["contracts"][1]["price_and_oi"], d["all_expiries_together"]["price_and_oi"]), ("long build-up", "short covering"))
+
     def test_iron_condor(self):
         legs = ["sell 1 25250 CE @ 100", "buy 1 25500 CE @ 40", "sell 1 24750 PE @ 90", "buy 1 24500 PE @ 30"]
         d = self.run_tool("payoff", "NIFTY", *[x for leg in legs for x in ("--leg", leg)], "--rate", 6)["data"]
@@ -424,6 +428,7 @@ class Answers(Case):
         self.assertEqual((got["Fri 2027-01-01"]["trading"], got["Fri 2027-01-01"]["events"]), (True, ["New Year Day: shares trade 09:15 to 15:30"]))
         self.assertIn("NOPE", " ".join(d["warnings"]))
         self.assertEqual([(x["status"], x["times_subscribed"]) for x in d["data"]["ipos"]], [("open", 1.5), ("upcoming", None)])
+
     def test_the_last_day_to_buy_skips_a_holiday(self):
         s = self.store(datetime(2026, 12, 22, 12, 0, tzinfo=calc.IST))
         actions = [{"name": "Dividend", "expiry_date": "28 Dec 2026", "ratio": None, "amount": 1.0, "event_details": []}]
@@ -440,21 +445,13 @@ class Answers(Case):
         s.get = broken
         self.assertIn("could not be read for 4 of 4", " ".join(self.run_tool("calendar", "--symbols", "fo", store=s)["warnings"]))
         self.assertIn("Ex-date: RELIANCE", json.dumps(self.run_tool("calendar", "--symbols", "fo")["data"]))
-    def test_the_upstox_check_compares_prices_and_stays_on_its_list(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dev"))
-        import upstox_check
-        candles = [["2026-12-24T00:00:00+05:30", 0, 0, 0, 100.0, 1, 0], ["2026-12-23T00:00:00+05:30", 0, 0, 0, 5.0, 1, 0]]
-        self.assertEqual(upstox_check.compare(candles, {"2026-12-23": 100.0, "2026-12-24": 100.0, "2026-12-22": 9.0}), (2, ["2026-12-23"], 20.0))
-        self.assertEqual(upstox_check.compare([], {"2026-12-23": 1.0}), (0, [], None))
-        for path in ("/v2/order/place", "/v2/user/profile", "/v2/market/../order/place"):
-            with self.assertRaises(ValueError):
-                upstox_check.read(path)
 
     def test_old_releases_are_left_out(self):
         out = self.run_tool("filings")
         self.assertEqual([x["title"] for x in out["data"]["items"]], ["New rule"])
         self.assertIn("sebi could not be read", out["warnings"][0])
         self.assertIn("news --symbol", self.run_tool("filings", "--kind", "results")["message"])
+
     def test_a_feed_with_entities_is_refused(self):
         s = self.store()
         s.fetch = lambda url: b'<!DOCTYPE x [<!ENTITY a "b">]><rss/>'
@@ -463,6 +460,7 @@ class Answers(Case):
 
     def test_how_many_shares_one_became(self):
         self.assertEqual([market.split_factor({"kind": k, "ratio": r}) for k, r in (("Split", "2:10"), ("Split", "1:5"), ("Bonus", "3:1"), ("Bonus", "1:2"), ("Dividend", None))], [5, 5, 4, 1.5, 1])
+
     def test_shares_already_held_can_be_hedged(self):
         legs = ["--leg", "hold 500 shares @ 990", "--leg", "buy 1 950 PE", "--leg", "sell 1 1050 CE"]
         d = self.run_tool("payoff", "RELIANCE", *legs)["data"]
@@ -473,6 +471,7 @@ class Answers(Case):
         bars = [{"d": d, "h": h, "l": h - 1} for d, h in (("2025-12-24", 99), ("2025-12-26", 50), ("2026-12-24", 40))]
         year = market.year_range(bars)
         self.assertEqual((year["high"], year["high_on"], year["low"]), (50, "2025-12-26", 39))
+
     def test_size_never_risks_more_than_asked(self):
         for capital, entry, stop, segment in ((200000, 1230, 1200, "EQ_DELIVERY"), (50000, 100, 99, "EQ_INTRADAY"), (900000, 100, 102, "EQ_INTRADAY"), (900000, 25000, 24900, "FUT")):
             d = self.run_tool("size", "NIFTY", "--capital", capital, "--entry", entry, "--stop", stop, "--risk-pct", 1, "--segment", segment)["data"]
@@ -510,6 +509,7 @@ class Answers(Case):
         self.assertEqual(market.position(-100, -5)["in_words"], "net short, more than the session before")
         self.assertEqual(market.position(-100, 5)["in_words"], "net short, less than the session before")
         self.assertEqual(market.position(100, 5)["in_words"], "net long, more than the session before")
+
     def test_news(self):
         out = self.run_tool("news", "--about", "reliance")
         self.assertEqual([x["title"] for x in out["data"]["items"]], ["Reliance & rivals"])
@@ -525,6 +525,7 @@ class Answers(Case):
         asked = len(self.upstox.asked)
         self.run_tool("company", "RELIANCE")
         self.assertLessEqual(len(self.upstox.asked) - asked, 1)  # only the price
+
     def test_find(self):
         self.assertEqual(self.run_tool("find", "tata consultancy")["data"]["matches"][0]["symbol"], "TCS")
 
@@ -555,15 +556,18 @@ class Live(Case):
         shut = self.run_tool("live", "RELIANCE", store=self.store(datetime(2026, 12, 25, 12, 0, tzinfo=calc.IST)))
         self.assertEqual((shut["freshness"], shut["as_of"]), ("AS_STATED", "Thu 2026-12-24 15:59 IST"))
         self.assertIn("not trading now", shut["warnings"][0])
+
     def test_it_says_who_is_asking(self):
         """Upstox refuses Python's default program name."""
         with mock.patch.dict(os.environ, {"UPSTOX_TOKEN": "x" * 30}), mock.patch("urllib.request.OpenerDirector.open", side_effect=OSError) as sent, self.assertRaises(live.LiveError):
             live.get("/v2/news")
         self.assertEqual(sent.call_args[0][0].get_header("User-agent"), "vj-market")
+
     def test_option_prices_on_a_holiday_carry_the_last_sessions_time(self):
         out = self.run_tool("options", "NIFTY", "--rate", 6, store=self.store(datetime(2026, 12, 25, 12, 0, tzinfo=calc.IST)))
         self.assertEqual((out["freshness"], out["as_of"], out["data"]["days_left"]), ("AS_STATED", "Thu 2026-12-24 15:30 IST", 5))
         self.assertAlmostEqual(out["data"]["volatility"]["at_the_money_iv_pct"], 12, places=1)
+
     def test_it_can_only_read_prices(self):
         with mock.patch.dict(os.environ, {"UPSTOX_TOKEN": "x" * 30}), mock.patch("urllib.request.OpenerDirector.open", side_effect=AssertionError("it asked")):
             for path in ("/v2/order/place", "/v2/user/profile", "/v2/portfolio/long-term-holdings", "/v2/market/../order/place", "/v2/news/x", "/v2/charges/brokerage", "/v3/historical-candle/NSE_EQ|X/minutes/1/2026-12-24/2026-12-24"):
@@ -680,6 +684,9 @@ class OwnRecords(Case):
         found = self.run_tool("hold", "SPLIT", "--quantity", 1, "--average", 9000)["warnings"][0]
         self.assertIn("before a split", found)
         self.assertIn("2:10", found)
+        with mock.patch("market.actions_of", return_value=[{"ex_date": date(2026, 12, 15), "kind": k, "ratio": r, "detail": ""} for k, r in (("Bonus", "3:1"), ("Split", "2:10"))]):
+            both = market.odd_average(self.store(), "SPLIT", 100, 2000)[0]
+        self.assertTrue("3:1" in both and "2:10" in both)
 
     def test_watchlist(self):
         self.assertEqual(self.run_tool("watch", "TCS,INFY")["data"]["watchlist"], ["INFY", "TCS"])
@@ -720,6 +727,11 @@ class OwnRecords(Case):
         self.assertEqual(self.run_tool("journal")["status"], "error")
         self.assertEqual(self.buy("--sure", price_=500)["data"]["saved"]["price"], 500)
         self.assertIn("does not fit", self.run_tool("trade-close", 1, "--price", 5)["message"])
+
+    def test_an_empty_journal_points_to_saved_holdings(self):
+        self.assertNotIn("run `my`", self.run_tool("journal")["message"])
+        self.run_tool("hold", "TCS", "--quantity", 1, "--average", 3000)
+        self.assertIn("run `my`", self.run_tool("journal")["message"])
 
     def test_a_price_from_before_a_split_fits_the_day_it_was_paid(self):
         """History is adjusted, so a slip from before the split shows five times the stored price."""

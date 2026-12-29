@@ -203,7 +203,7 @@ def brief(a, store):
         now = {**now, **store.latest(WORLD.values())}
     except broker.LiveError as e:
         warnings.append(f"World markets could not be read: {e}")
-    data["world"] = [{"name": n, "price": q["price"], "change_pct": change(q["price"], q["before"]), "at": stamp(q["at"]) if q["at"] else None} for n, k in WORLD.items() for q in [now.get(k)] if q]
+    data["world"] = [{"name": n, "price": q["price"], "change_pct": change(q["price"], q["before"]), "at": stamp(q["at"]) if q["at"] else None, "live": is_live(store, q["at"])} for n, k in WORLD.items() for q in [now.get(k)] if q]
     data["options_near_expiry"] = []
     for u in ("NIFTY", "BANKNIFTY"):
         try:
@@ -277,11 +277,13 @@ def stock(a, store):
     if last["d"] != day:
         warnings.append(f"{symbol} last traded on {last['d']}, before the latest session {day}.")
     values = [traded(b) for b in bars[-20:]]
+    usual = sum(b["v"] for b in bars[-21:-1]) / len(bars[-21:-1]) if len(bars) > 1 else 0
     year, _ = bars_for(store, symbol, 260, a.date)
     q = store.latest([store.key(symbol)]).get(store.key(symbol)) if not a.date else None
     data = {
         "symbol": symbol,
-        "session": {"open": last["o"], "high": last["h"], "low": last["l"], "close": last["c"], "change_pct": change(last["c"], bars[-2]["c"]) if len(bars) > 1 else None, "volume": last["v"]},
+        "session": {"open": last["o"], "high": last["h"], "low": last["l"], "close": last["c"], "change_pct": change(last["c"], bars[-2]["c"]) if len(bars) > 1 else None, "volume": last["v"],
+                    "volume_vs_average_of_20_sessions_before": last["v"] / usual if usual else None},
         "returns_pct": {f"{n}_sessions": change(last["c"], bars[-1 - n]["c"]) for n in (5, 20, 60, 120, 250) if len(bars) > n},
         "high_low_in_period": {"from": bars[0]["d"], "sessions": len(bars), "high": max(b["h"] for b in bars), "low": min(b["l"] for b in bars)},
         "year": year_range(year) if year else None,
@@ -1290,7 +1292,7 @@ def odd_average(store, symbol, price, average):
     if not 0.2 < price / average < 5:
         found = splits_since(store, symbol, (store.now.date() - timedelta(days=1100)).isoformat())
         if found:
-            return [f"The saved average of {average:g} for {symbol} looks like a price from before a split. {found[0][2]} Ask the user for the quantity and average their broker shows now. Until then, do not present its profit or the total as right."]
+            return [f"The saved average of {average:g} for {symbol} looks like a price from before a split. {' '.join(f[2] for f in found)} Ask the user for the quantity and average their broker shows now. Until then, do not present its profit or the total as right."]
         return [f"The latest price of {symbol} is {price:g}, far from the saved average of {average:g}. Ask the user to check it, or whether the share has split since they bought it. Until then, do not present its profit or the total as right."]
     return []
 
@@ -1384,7 +1386,7 @@ def my(a, store):
     def moved(s):
         """Price, the close before, and the change over five sessions."""
         q = quotes.get(keys.get(s))
-        if not q or not q["at"] or q["at"].date().isoformat() != today:
+        if not q or not q["at"] or q["at"].date().isoformat() < today:  # before the open, shares can be a day ahead of the index
             return None, None, None
         old = store.bars(keys[s], week[0], week[-1])
         back = 5 if today > week[-1] else 6
@@ -1597,7 +1599,8 @@ def journal(a, store):
     db = records(store)
     trades = [(t, r) for t, r in journal_of(db) if (not a.symbol or t["s"] == symbol_of(a.symbol)) and (not a.since or t["day"] >= a.since.isoformat())]
     if not trades:
-        raise Problem("no trades are logged" + (" for that choice" if a.symbol or a.since else " yet. Log one with `trade-open` when the user tells you about it."))
+        held = db.execute("select count(*) from holdings").fetchone()[0]
+        raise Problem("no trades are logged" + (" for that choice." if a.symbol or a.since else " yet. Log one with `trade-open` when the user tells you about it.") + (" The user has saved holdings: run `my` for their profit before answering." if held else ""))
     done, still = [(t, r) for t, r in trades if not r["open_quantity"]], [(t, r) for t, r in trades if r["open_quantity"]]
     void = db.execute("select count(*) from voided").fetchone()[0]
     lessons = [dict(x) for x in db.execute("select trade, day, why, lesson from exits where lesson is not null and trade not in (select trade from voided) order by day desc, id desc limit 10")]
@@ -1657,7 +1660,7 @@ def parser():
         flag("--risk-pct", type=float, required=True, help="percent of capital; 0.5 is half a percent"), flag("--target", type=float), segment, flag("--lot", type=int), broker,
     ]
     command(brief, "the market now, or a past session, in one page", when)
-    command(stock, "price, trend and levels for one share", flag("symbol"), when, flag("--sessions", type=int, default=130), flag("--bars", type=int, default=0, help="also list this many recent bars"))
+    command(stock, "price, trend and levels for one share", flag("symbol"), when, flag("--sessions", type=int, default=260), flag("--bars", type=int, default=0, help="also list this many recent bars"))
     command(sectors, "sector strength against the Nifty 50", when, flag("--lookback", type=int, default=60), flag("--momentum", type=int, default=20))
     command(scan, "shares matching written setups", when, flag("--universe", default="fo", help="fo for every share with futures and options, or symbols separated by commas"), flag("--setups", default="all"))
     command(live, "prices now", flag("symbols", help="separated by commas"))
