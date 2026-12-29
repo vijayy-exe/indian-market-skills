@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/banner.svg" alt="Indian market skills for Claude" width="100%"></p>
+<p align="center"><img src="assets/banner.png" alt="Indian market skills for Claude. Shares you can buy when you risk 3,000 rupees with a 30 rupee stop: 100 is crossed out, and 92 is the answer once charges are counted." width="100%"></p>
 
 <p align="center">
   <a href="https://github.com/vijayy-exe/indian-market-skills/actions/workflows/checks.yml"><img src="https://github.com/vijayy-exe/indian-market-skills/actions/workflows/checks.yml/badge.svg" alt="Checks"></a>
@@ -26,6 +26,10 @@ A small Python tool does the arithmetic and Claude explains the result, so price
 - *Log this: bought 100 SBI at 1,080, stop 1,060, it was a breakout.* Later: *What mistakes do I repeat?*
 
 ### What you get back
+
+*"I have ₹3 lakh and risk 1%. I buy at ₹1,000 with a stop at ₹970. How many shares?"*
+
+₹3,000 divided by ₹30 is 100. But if the stop is hit you also pay ₹234 in charges, so you would lose ₹3,234. **The answer is 92**, which loses ₹2,977 with everything counted.
 
 *"I bought 500 shares at ₹300 and sold them a month later at ₹312. What do I keep?"*
 
