@@ -97,7 +97,7 @@ Then ask a question, or call a skill by name, such as `/vj:stock Reliance`.
 | Repo rate, bond yields, the rupee | RBI | Daily |
 | Delivery percentage, bulk deals, F&O ban, surveillance, results dates, Nifty PE | Web search, with links | Varies |
 
-**Prices during trading are not fully checked yet.** Everything was tested on a real account on 29 December 2026, after market hours.
+**Checked on a real account during trading.** On 30 December 2026, prices for shares, indices, futures and options, and the market overview, were live and seconds old. Everything was also tested after market hours the day before.
 
 A year of history for one share is one request, so a first answer takes about a second. Scanning about 220 shares takes under ten seconds the first time each day and well under a second after that.
 
